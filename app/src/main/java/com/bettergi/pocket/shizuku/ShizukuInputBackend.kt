@@ -317,7 +317,12 @@ object ShizukuInputBackend {
         // daemon(false)：所有连接断开后 shell 进程自行退出，避免应用被杀时残留进程。
         val args = Shizuku.UserServiceArgs(
             ComponentName(ctx.packageName, ShizukuInputService::class.java.name),
-        ).daemon(false).tag("bettergi-input")
+        )
+            .daemon(false)
+            .tag("bettergi-input")
+            // Shizuku 13.1.5 的 UserServiceArgs.forAdd 要求后缀非空，缺了会在 bindUserService 里直接抛 NPE。
+            // 服务端用它拼进程名：`包名:后缀`。
+            .processNameSuffix("shizuku_input")
         boundArgs = args
         // bindUserService 返回 void：只有抛异常才算绑定失败，是否连上由 ServiceConnection 回调给出。
         val accepted = runCatching { Shizuku.bindUserService(args, connection) }

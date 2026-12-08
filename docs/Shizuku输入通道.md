@@ -110,6 +110,21 @@ App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (
 - 反射 `InputManager` 属于隐藏 API；若被拦会自动退到 `Instrumentation`（同步注入，单次更慢）。
 - 通道不可用时功能直接停用（不点、不跑路线），这是刻意的：宁可不点，也不要乱点。
 
+## 九、注入后端与 Android 版本
+
+`InputInjector` 按可用性依次尝试，实测结果写在每条后面：
+
+| 顺序 | 后端 | 说明 |
+|---|---|---|
+| 1 | 反射 `InputManager.getInstance().injectInputEvent` | Android 17 上 **`getInstance()` 已被移除**，直接 `NoSuchMethodException` |
+| 2 | `ServiceManager.getService("input")` + `IInputManager.Stub.asInterface` | **Android 17 实测可用**，当前生效的后端 |
+| 3 | `UiAutomation.injectInputEvent` | 类、构造和 `connect()` 都不在公开 SDK，全部走反射 |
+| 4 | `Instrumentation.sendPointerSync` | 依赖 `WindowManagerGlobal`，裸 shell 进程里会 NPE |
+
+用户服务进程继承应用的 targetSdk，**隐藏 API 限制是生效的**（`adb shell input` 能用是因为它跑在 shell 命令进程里），
+所以 `resolve()` 第一步会调用 `dalvik.system.VMRuntime.setHiddenApiExemptions(["L"])` 解除限制，再挑后端。
+当前实际生效的后端会写进连接日志，例如 `Shizuku 输入服务已连接：IInputManager.injectInputEvent deviceId=8`。
+
 ## 十、与 Shizuku 版本的兼容性（已核对 v13.6.0）
 
 - **依赖不用升级**：`dev.rikka.shizuku:api|provider|shared|aidl` 在 Maven Central 的最新版本仍是 **13.1.5**（共 12 个版本）。
@@ -120,6 +135,8 @@ App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (
   与 13.1.5 `Shizuku.UserServiceArgs` 提供的字段一一对应；本项目只设置 component、tag、daemon。
 - **解绑**：`unbindUserService(args, conn, remove=true)` 在客户端直接走 `removeUserService(null, bundle(remove=true))`，
   服务端读 `USER_SERVICE_ARG_REMOVE`（13.1.4 之前的客户端不带该键，服务端默认按 true 处理），行为一致。
+- **`processNameSuffix` 必须设置**：13.1.5 客户端的 `UserServiceArgs.forAdd` 会 `requireNonNull`，缺了会在 `bindUserService` 里直接抛
+  `NullPointerException: process name suffix must not be null`，表现为「连接失败」。服务端用它拼进程名 `包名:后缀`。
 - **服务类加载**：v13.6.0 的 `rikka.shizuku.server.UserService.create` 先 `getConstructor(Context.class)`，失败再退回无参构造；
   `ShizukuInputService` 两个构造都提供，且是 public、继承 `IBinder`，两条路径都能起来。
   `Context` 来自 `createPackageContextAsUser(pkg, CONTEXT_INCLUDE_CODE | CONTEXT_IGNORE_SECURITY)`，
