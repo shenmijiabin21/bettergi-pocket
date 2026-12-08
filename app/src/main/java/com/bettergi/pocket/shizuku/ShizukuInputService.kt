@@ -12,7 +12,8 @@ import android.view.MotionEvent
  * 运行在 Shizuku 拉起的 shell 进程（UID 2000）里，拥有 `INJECT_EVENTS`。
  *
  * 必须 public 且保留无参构造：Shizuku 用 APK 的 dex 直接加载这个类。
- * 同时提供 `Context` 构造，Shizuku 传 Context 时可以读前台应用；不传时退到 `dumpsys`。
+ * 服务端（`rikka.shizuku.server.UserService.create`）先找 `Context` 构造，找不到再退回无参构造，
+ * 所以两个都提供；Shizuku v13.6.0 走的正是 `Context` 那条。
  * 不要在这里用应用自己的单例，进程里拿不到。
  *
  * 触点状态只在这里维护一份（[PointerStream]），App 端只发「按下/移动/抬起」这类高层指令，
@@ -23,7 +24,8 @@ class ShizukuInputService() : IShizukuInput.Stub() {
     private var appContext: Context? = null
 
     constructor(context: Context) : this() {
-        appContext = context.applicationContext
+        // 服务端用 createPackageContextAsUser 建出来的 Context，applicationContext 可能为空，兜底保留自身。
+        appContext = context.applicationContext ?: context
     }
 
     private val stream = PointerStream()

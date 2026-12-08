@@ -78,7 +78,25 @@ App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (
 - 反射 `InputManager` 属于隐藏 API；若被拦会自动退到 `Instrumentation`（同步注入，单次更慢）。
 - 通道不可用时功能直接停用（不点、不跑路线），这是刻意的：宁可不点，也不要乱点。
 
-## 七、验证清单
+## 七、与 Shizuku 版本的兼容性（已核对 v13.6.0）
+
+- **依赖不用升级**：`dev.rikka.shizuku:api|provider|shared|aidl` 在 Maven Central 的最新版本仍是 **13.1.5**（共 12 个版本）。
+  `v13.6.0` 是 **Shizuku 应用**的版本，API 协议版本是 `ShizukuApiConstants.SERVER_VERSION = 13`、`SERVER_PATCH_VERSION = 6`。
+- **握手**：客户端 13.1.5 走 `attachApplicationV13`，会带 `ATTACH_APPLICATION_API_VERSION`；
+  v13.6.0 服务端只把 `apiVersion == -1`（12.2.0 及更早）的客户端当成 pre-13 降级处理，本项目不受影响。
+- **绑定参数**：服务端 `UserServiceManager.addUserService` 读取 `USER_SERVICE_ARG_COMPONENT / TAG / DAEMON / VERSION_CODE / PROCESS_NAME / DEBUGGABLE / NO_CREATE / USE_32_BIT`，
+  与 13.1.5 `Shizuku.UserServiceArgs` 提供的字段一一对应；本项目只设置 component、tag、daemon。
+- **解绑**：`unbindUserService(args, conn, remove=true)` 在客户端直接走 `removeUserService(null, bundle(remove=true))`，
+  服务端读 `USER_SERVICE_ARG_REMOVE`（13.1.4 之前的客户端不带该键，服务端默认按 true 处理），行为一致。
+- **服务类加载**：v13.6.0 的 `rikka.shizuku.server.UserService.create` 先 `getConstructor(Context.class)`，失败再退回无参构造；
+  `ShizukuInputService` 两个构造都提供，且是 public、继承 `IBinder`，两条路径都能起来。
+  `Context` 来自 `createPackageContextAsUser(pkg, CONTEXT_INCLUDE_CODE | CONTEXT_IGNORE_SECURITY)`，
+  `applicationContext` 可能为空，所以代码里做了兜底，读不到就退到 `dumpsys`。
+- **APK 更新**：v13.6.0 新增 `ApkChangedObservers`，应用升级后服务端会主动移除旧的用户服务记录，不会残留旧 dex 的进程。
+- API 方法签名在 master 上与 13.1.5 完全一致：`pingBinder` / `isPreV11` / `checkSelfPermission` / `requestPermission(int)` /
+  `addRequestPermissionResultListener` / `addBinderDeadListener` / `bindUserService` / `unbindUserService`。
+
+## 八、验证清单
 
 - [ ] 单点：注入 DOWN → 若干 MOVE → UP，开发者选项「显示点按操作反馈」能看到落点。
 - [ ] 多点：摇杆按住 + 视角拖动 + 点按同时存在 2 秒，三个触点都在。

@@ -10,7 +10,6 @@ import android.os.SystemClock
 import android.util.Log
 import com.bettergi.pocket.genshin.GenshinPackages
 import rikka.shizuku.Shizuku
-import rikka.shizuku.UserServiceArgs
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -78,6 +77,10 @@ object ShizukuInputBackend {
     @Volatile
     private var foregroundCacheAt = 0L
 
+    /** 绑定时用的参数，解绑时必须原样传回。 */
+    @Volatile
+    private var boundArgs: Shizuku.UserServiceArgs? = null
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val remote = binder?.let(IShizukuInput.Stub::asInterface)
@@ -115,7 +118,7 @@ object ShizukuInputBackend {
         notifyState()
     }
 
-    private val binderDeadListener = Shizuku.BinderDeadListener {
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
         Log.w(TAG, "Shizuku Binder 已死亡")
         service = null
         cachedDescription = null
@@ -236,23 +239,30 @@ object ShizukuInputBackend {
             binding = true
         }
         notifyState()
-        val args = UserServiceArgs(
+        val args = Shizuku.UserServiceArgs(
             ComponentName(ctx.packageName, ShizukuInputService::class.java.name),
         ).daemon(true).tag("bettergi-input")
+        boundArgs = args
+        // bindUserService 返回 void：只有抛异常才算绑定失败，是否连上由 ServiceConnection 回调给出。
         val accepted = runCatching { Shizuku.bindUserService(args, connection) }
             .onFailure { Log.w(TAG, "绑定 Shizuku 输入服务失败", it) }
-            .getOrDefault(false)
+            .isSuccess
         if (!accepted) {
             binding = false
             failed = true
+            boundArgs = null
             notifyState()
         }
         return accepted
     }
 
     fun unbind() {
-        runCatching { Shizuku.unbindUserService(connection) }
-            .onFailure { Log.w(TAG, "解绑 Shizuku 输入服务失败", it) }
+        val args = boundArgs
+        if (args != null) {
+            runCatching { Shizuku.unbindUserService(args, connection, true) }
+                .onFailure { Log.w(TAG, "解绑 Shizuku 输入服务失败", it) }
+        }
+        boundArgs = null
         service = null
         cachedDescription = null
         binding = false
