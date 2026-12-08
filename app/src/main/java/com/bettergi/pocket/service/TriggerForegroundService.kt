@@ -20,8 +20,7 @@ import com.bettergi.pocket.feature.autopick.AutoPickFeature
 import com.bettergi.pocket.feature.autoskip.AutoSkipFeature
 import com.bettergi.pocket.genshin.GenshinLaunchMonitor
 import com.bettergi.pocket.genshin.GenshinLauncher
-import com.bettergi.pocket.input.AccessibilityAutomationController
-import com.bettergi.pocket.input.InputAccessibilityService
+import com.bettergi.pocket.input.ShizukuAutomationController
 import com.bettergi.pocket.overlay.OverlayWindowController
 import com.bettergi.pocket.pathing.PathingController
 import com.bettergi.pocket.pathing.PathingLayout
@@ -29,6 +28,8 @@ import com.bettergi.pocket.pathing.ui.PathingWindow
 import com.bettergi.pocket.pathing.PathingPreflight
 import com.bettergi.pocket.pathing.executor.ScreenCaptureFrameSource
 import com.bettergi.pocket.pathing.input.PassthroughTouchClient
+import com.bettergi.pocket.pathing.input.ShizukuTouchClient
+import com.bettergi.pocket.shizuku.ShizukuInputBackend
 import com.bettergi.pocket.pathing.map.MapManager
 import com.bettergi.pocket.pathing.settings.PathingRouteStore
 import java.io.File
@@ -50,6 +51,7 @@ class TriggerForegroundService : Service() {
     private lateinit var recognitionAssets: RecognitionAssets
     private var phoneHud: PhoneHud? = null
     private lateinit var engine: TriggerEngine
+    private lateinit var actionController: ShizukuAutomationController
     private lateinit var pathingController: PathingController
     private lateinit var pathingSettingsRepository: PathingSettingsRepository
     private lateinit var pathingRouteStore: PathingRouteStore
@@ -102,10 +104,13 @@ class TriggerForegroundService : Service() {
         genshinLaunchMonitor = GenshinLaunchMonitor(
             settingsRepository = settingsRepository,
             launcher = genshinLauncher,
-            isGenshinInForeground = { InputAccessibilityService.isGenshinInForeground() },
+            isGenshinInForeground = { ShizukuInputBackend.isGenshinInForeground() },
             canAutoLaunch = { !requestingCapturePermission && !shutDown },
         )
         recognitionAssets = RecognitionAssets(applicationContext.assets)
+        ShizukuInputBackend.attach(applicationContext)
+        ShizukuInputBackend.bind(applicationContext)
+        actionController = ShizukuAutomationController(overlayController)
         engine = TriggerEngine(
             settingsRepository = settingsRepository,
             captureController = captureController,
@@ -113,7 +118,7 @@ class TriggerForegroundService : Service() {
                 AutoPickFeature(),
                 AutoSkipFeature(recognitionAssets, overlayController),
             ),
-            actionController = AccessibilityAutomationController(overlayController),
+            actionController = actionController,
         )
         if (BuildConfig.PATHING_ENABLED) initializePathing()
         settingsRepository.addListener(settingsListener)
@@ -131,7 +136,7 @@ class TriggerForegroundService : Service() {
                 val assets = MapManager.assets ?: error("地图资源未初始化")
                 PathingLayout.load(assets)
             },
-            genshinInForeground = { InputAccessibilityService.isGenshinInForeground() },
+            genshinInForeground = { ShizukuInputBackend.isGenshinInForeground() },
             log = { message -> overlayController.log(message) },
             onReadoutChanged = { running -> overlayController.setPathingRunning(running) },
             onStatus = { text -> overlayController.setPathingStatus(text) },
@@ -144,9 +149,11 @@ class TriggerForegroundService : Service() {
             loadRoutes = { pathingRouteStore.readRoutes() },
             vision = phoneHud ?: UnavailablePathingVision,
             bigMap = phoneHud ?: UnavailableBigMapUi,
-            touch = PassthroughTouchClient(overlayController),
+            touch = PassthroughTouchClient(overlayController, ShizukuTouchClient()),
             onProgress = { overlayController.updateProgress(it) },
             requestRecovery = { BuildConfig.DEBUG && debugRecoveryRequested.compareAndSet(true, false) },
+            inputReady = { ShizukuInputBackend.isReady() },
+            onPauseChanged = { overlayController.setPathingPaused(it) },
         )
         pathingWindow = PathingWindow(
             base = this,
@@ -158,7 +165,7 @@ class TriggerForegroundService : Service() {
             log = { overlayController.log(it) },
             preflight = { pathingController.preflight() },
             fix = { check -> when (check.action) {
-                PathingPreflight.Action.Accessibility -> InputAccessibilityService.ensureEnabled(this)
+                PathingPreflight.Action.Shizuku -> requestInputChannel()
                 PathingPreflight.Action.ScreenShare -> settingsRepository.setScreenShareEnabled(true)
                 null -> Unit
             } },
@@ -175,6 +182,7 @@ class TriggerForegroundService : Service() {
         }
         overlayController.onPathingOpen = { pathingWindow.show() }
         overlayController.onPathingStop = { pathingController.stop() }
+        overlayController.onPathingPauseToggle = { pathingController.togglePause() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -183,7 +191,8 @@ class TriggerForegroundService : Service() {
                 startInForeground(sharing = captureController.isRunning())
                 overlayController.show()
                 refreshPathingPanel()
-                InputAccessibilityService.promptIfDisconnected(applicationContext)
+                ShizukuInputBackend.bind(applicationContext)
+                promptInputChannelIfNeeded()
             }
             ACTION_PATHING_ROUTE -> refreshPathingPanel()
             ACTION_DEBUG_READOUT -> if (BuildConfig.DEBUG && BuildConfig.PATHING_ENABLED) {
@@ -253,7 +262,7 @@ class TriggerForegroundService : Service() {
                         settingsRepository.setScreenShareEnabled(true)
                     }
                     engine.start()
-                    InputAccessibilityService.ensureEnabled(applicationContext)
+                    promptInputChannelIfNeeded()
                     Log.d(TAG, "capture started running=${captureController.isRunning()}")
                 } else {
                     settingsRepository.setScreenShareEnabled(false)
@@ -279,13 +288,14 @@ class TriggerForegroundService : Service() {
     private fun shutdown() {
         if (shutDown) return
         shutDown = true
-        InputAccessibilityService.cancelRecoverCheck()
         genshinLaunchMonitor.stop()
         if (::pathingController.isInitialized) {
             pathingController.stop()
         }
         if (::pathingWindow.isInitialized) pathingWindow.release()
         engine.release()
+        if (::actionController.isInitialized) actionController.shutdown()
+        ShizukuInputBackend.unbind()
         captureController.stop()
         overlayController.hide()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -306,6 +316,39 @@ class TriggerForegroundService : Service() {
     private fun refreshPathingPanel() {
         if (!::pathingRouteStore.isInitialized || !::pathingSettingsRepository.isInitialized) return
         overlayController.showPathing(pathingRouteStore.label(), pathingRouteStore.hasSelection())
+    }
+
+    /** Shizuku 是唯一注入通道：没连上就提示用户去授权或启动 Shizuku。 */
+    private fun requestInputChannel() {
+        if (!ShizukuInputBackend.binderAlive()) {
+            Toast.makeText(
+                applicationContext,
+                "请先安装并启动 Shizuku（无线调试或 root 激活）",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        if (!ShizukuInputBackend.hasPermission()) {
+            ShizukuInputBackend.requestPermission()
+            return
+        }
+        ShizukuInputBackend.bind(applicationContext)
+    }
+
+    /** 通道已就绪时不打扰；否则给一次提示，避免用户以为功能坏了。 */
+    private fun promptInputChannelIfNeeded() {
+        if (ShizukuInputBackend.isReady()) return
+        if (!ShizukuInputBackend.binderAlive()) {
+            Toast.makeText(
+                applicationContext,
+                "未检测到 Shizuku，自动点击与地图追踪暂不可用",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        if (!ShizukuInputBackend.hasPermission()) {
+            Toast.makeText(applicationContext, "请在悬浮球面板里授权 Shizuku", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun requestCapturePermission() {

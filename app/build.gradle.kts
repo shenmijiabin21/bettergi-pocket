@@ -121,6 +121,8 @@ android {
     buildFeatures {
         resValues = true
         buildConfig = true
+        // Shizuku 的 shell 进程要加载 IShizukuInput.Stub，AGP 9 需要显式打开 aidl。
+        aidl = true
     }
 
     androidResources {
@@ -153,6 +155,8 @@ dependencies {
     implementation(libs.androidx.constraintlayout)
     implementation(libs.opencv)
     implementation(libs.mlkit.text.recognition.chinese)
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
     testImplementation(libs.junit)
     val desktopOpenCv = file("libs/opencv-4.9.0-0.jar")
     if (desktopOpenCv.exists()) {

@@ -3,19 +3,23 @@ package com.bettergi.pocket.debug
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.bettergi.pocket.input.InputAccessibilityService
+import android.os.SystemClock
+import com.bettergi.pocket.pathing.input.ShizukuTouchClient
 import com.bettergi.pocket.service.TriggerForegroundService
+import com.bettergi.pocket.shizuku.ShizukuInputBackend
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** ADB 测试复用正式无障碍桥接，不依赖 shell input，也不加入 Release 包。 */
+/** ADB 测试复用正式的 Shizuku 通道，不依赖 shell input，也不加入 Release 包。 */
 class DeviceAutomationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        InputAccessibilityService.attach(context)
-        val connected = InputAccessibilityService.isConnected()
+        ShizukuInputBackend.attach(context)
+        val connected = awaitChannel(context)
         when (intent.action) {
             ACTION_STATUS -> {
                 setResult(
                     if (connected) 0 else 1,
-                    "connected=$connected;genshinForeground=${InputAccessibilityService.isGenshinInForeground()}",
+                    "connected=$connected;state=${ShizukuInputBackend.state};" +
+                        "genshinForeground=${ShizukuInputBackend.isGenshinInForeground()}",
                     null,
                 )
                 return
@@ -58,9 +62,25 @@ class DeviceAutomationReceiver : BroadcastReceiver() {
             setResult(1, "invalid coordinates or duration", null)
             return
         }
-        val accepted = connected && InputAccessibilityService.click(x, y, duration.toLong())
-        // accepted 仅代表提交成功；需用操作前后截图确认目标界面变化。
-        setResult(if (accepted) 0 else 1, "gestureAccepted=$accepted;x=$x;y=$y", null)
+        val injected = AtomicBoolean(false)
+        if (connected) {
+            // 广播在主线程，注入要按住 duration 再抬手，放到线程里执行。
+            val thread = Thread({ injected.set(ShizukuTouchClient().tap(x, y, duration.toLong())) }, "DebugTap")
+            thread.start()
+            thread.join(TAP_TIMEOUT_MS)
+        }
+        // injected 仅代表提交成功；需用操作前后截图确认目标界面变化。
+        setResult(if (injected.get()) 0 else 1, "gestureAccepted=${injected.get()};x=$x;y=$y", null)
+    }
+
+    /** 绑定是异步的，调试入口等它连上，最多两秒。 */
+    private fun awaitChannel(context: Context): Boolean {
+        ShizukuInputBackend.bind(context)
+        val deadline = SystemClock.uptimeMillis() + BIND_TIMEOUT_MS
+        while (!ShizukuInputBackend.isReady() && SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(50L)
+        }
+        return ShizukuInputBackend.isReady()
     }
 
     companion object {
@@ -71,5 +91,7 @@ class DeviceAutomationReceiver : BroadcastReceiver() {
         private const val ACTION_STOP_PATHING = "com.bettergi.pocket.debug.PATHING_STOP"
         private const val ACTION_CAPTURE = "com.bettergi.pocket.debug.CAPTURE"
         private const val ACTION_START_ROUTE = "com.bettergi.pocket.debug.PATHING_ROUTE"
+        private const val BIND_TIMEOUT_MS = 2000L
+        private const val TAP_TIMEOUT_MS = 3000L
     }
 }

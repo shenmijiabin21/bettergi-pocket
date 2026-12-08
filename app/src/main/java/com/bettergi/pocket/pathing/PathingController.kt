@@ -1,15 +1,14 @@
 package com.bettergi.pocket.pathing
 
 import android.os.Build
-import com.bettergi.pocket.input.InputAccessibilityService
 import com.bettergi.pocket.pathing.executor.LocationReadout
 import com.bettergi.pocket.pathing.executor.LocationReadoutChecks
 import com.bettergi.pocket.pathing.executor.PathExecutor
 import com.bettergi.pocket.pathing.executor.PathingFrameSource
 import com.bettergi.pocket.pathing.executor.PathingRuntime
 import com.bettergi.pocket.pathing.executor.RouteBatchRunner
-import com.bettergi.pocket.pathing.input.AccessibilityTouchClient
 import com.bettergi.pocket.pathing.input.GameInput
+import com.bettergi.pocket.pathing.input.ShizukuTouchClient
 import com.bettergi.pocket.pathing.input.TouchClient
 import com.bettergi.pocket.pathing.input.TouchReleaseException
 import com.bettergi.pocket.pathing.minimap.MiniMapLocator
@@ -22,6 +21,7 @@ import com.bettergi.pocket.pathing.tp.TpCatalog
 import com.bettergi.pocket.pathing.tp.UnavailableBigMapUi
 import com.bettergi.pocket.pathing.vision.PathingVision
 import com.bettergi.pocket.pathing.vision.UnavailablePathingVision
+import com.bettergi.pocket.shizuku.ShizukuInputBackend
 import java.util.concurrent.CancellationException
 
 /**
@@ -39,12 +39,16 @@ class PathingController(
     private val captureSize: () -> Pair<Int, Int>? = { null },
     private val pathingSettings: () -> PathingSettings = { PathingSettings() },
     private val loadRoutes: () -> List<PathingRouteSource> = { emptyList() },
-    private val touch: TouchClient = AccessibilityTouchClient,
+    private val touch: TouchClient = ShizukuTouchClient(),
     private val vision: PathingVision = UnavailablePathingVision,
     private val bigMap: BigMapUi = UnavailableBigMapUi,
     private val partyAssets: android.content.res.AssetManager? = null,
     private val onProgress: (PathingProgress) -> Unit = {},
     private val requestRecovery: () -> Boolean = { false },
+    /** 注入通道是否可用。Shizuku 是唯一通道，shell 进程没连上就不能开始。 */
+    private val inputReady: () -> Boolean = { ShizukuInputBackend.isReady() },
+    /** 暂停状态变化时通知界面。 */
+    private val onPauseChanged: (Boolean) -> Unit = {},
 ) {
     private val lock = Any()
     private var runtime: PathingRuntime? = null
@@ -105,6 +109,33 @@ class PathingController(
             routeAfterReadout = false
             stopLocked()
         }
+    }
+
+    fun isPaused(): Boolean = runtime?.paused == true
+
+    /**
+     * 暂停 / 继续。只在执行路线时可用：暂停后路线线程在下一个门点挂起并释放全部触点，
+     * 继续时从当前路径点接着走（闭环会重新定位、重新转向），不重跑队列。
+     * 暂停期间停止仍然立即生效。
+     */
+    fun togglePause() {
+        val current = synchronized(lock) {
+            val rt = runtime ?: return
+            if (job != Job.Route) {
+                log("只有执行路线时才能暂停")
+                return
+            }
+            rt
+        }
+        if (current.paused) {
+            current.resume()
+            log("继续执行")
+        } else {
+            current.pause()
+            log("已暂停，触点会在路线线程上释放")
+        }
+        onPauseChanged(current.paused)
+        onStatus(if (current.paused) "已暂停" else "继续执行")
     }
 
     private fun startReadoutLocked() {
@@ -193,7 +224,7 @@ class PathingController(
         fun refused(reason: String, action: PathingPreflight.Action? = null) =
             RoutePrerequisites(PathingPreflight(reason, action))
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return refused("地图追踪需要 Android 8.0 以上")
-        if (!InputAccessibilityService.isConnected()) return refused("无障碍未连接", PathingPreflight.Action.Accessibility)
+        if (!inputReady()) return refused("Shizuku 未连接", PathingPreflight.Action.Shizuku)
         val size = captureSize() ?: return refused(LocationReadoutChecks.NEED_CAPTURE, PathingPreflight.Action.ScreenShare)
         if (genshinInForeground() == false) return refused(LocationReadoutChecks.GENSHIN_BACKGROUND)
         val layout = try { loadLayout() } catch (e: Exception) {
@@ -210,7 +241,11 @@ class PathingController(
         if (!check.ready) { log(check.reason!!); onStatus(check.reason); return }
         val size = prerequisites.size!!
         val layout = prerequisites.layout!!
-        val runtime = PathingRuntime(frames, stopCheck = { routeStopReason() })
+        val runtime = PathingRuntime(
+            frames,
+            stopCheck = { routeStopReason() },
+            onPause = { releaseForPause() },
+        )
         this.runtime = runtime
         TaskGate.exclusiveRunning = true
         job = Job.Route
@@ -309,6 +344,7 @@ class PathingController(
                 synchronized(lock) {
                     if (this.runtime === runtime) this.runtime = null
                 }
+                onPauseChanged(false)
                 onRouteChanged(false)
                 onStatus(outcome ?: "已停止")
                 if (interrupted) Thread.currentThread().interrupt()
@@ -327,12 +363,19 @@ class PathingController(
         }
     }
 
-    /** 设计第 6 节的停止来源：屏幕共享停止、无障碍断开、原神离开前台。 */
+    /** 设计第 6 节的停止来源：屏幕共享停止、Shizuku 断开、原神离开前台。 */
     private fun routeStopReason(): String? = when {
         !frames.isCapturing() -> "屏幕共享已停止"
-        !InputAccessibilityService.isConnected() -> "无障碍已断开"
+        !inputReady() -> "Shizuku 已断开"
         genshinInForeground() == false -> LocationReadoutChecks.GENSHIN_BACKGROUND
         else -> null
+    }
+
+    /** 暂停时在路线线程上释放全部触点，避免摇杆一直被按住。 */
+    private fun releaseForPause() {
+        if (!touch.releaseAllAndWait()) {
+            log("暂停时触点释放未确认，继续后可能需要重新按下")
+        }
     }
 
     private fun missingCalibration(layout: PathingLayout): List<String> {

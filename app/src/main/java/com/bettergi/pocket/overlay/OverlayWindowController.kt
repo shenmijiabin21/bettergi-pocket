@@ -3,11 +3,8 @@ package com.bettergi.pocket.overlay
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
-import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.PixelFormat
@@ -39,6 +36,7 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
@@ -51,8 +49,7 @@ import com.bettergi.pocket.feature.autopick.AutoPickFeature
 import com.bettergi.pocket.feature.autoskip.AutoSkipEvents
 import com.bettergi.pocket.genshin.GenshinLaunchResult
 import com.bettergi.pocket.genshin.GenshinLauncher
-import com.bettergi.pocket.input.AccessibilityServiceHealth
-import com.bettergi.pocket.input.InputAccessibilityService
+import com.bettergi.pocket.shizuku.ShizukuInputBackend
 import com.bettergi.pocket.settings.TriggerSettings
 import com.bettergi.pocket.settings.TriggerSettingsRepository
 import java.text.SimpleDateFormat
@@ -123,15 +120,23 @@ class OverlayWindowController(
     private var logToggleButton: ImageButton? = null
     private var rowAutoSkip: View? = null
     private var rowAutoPick: View? = null
+    private var rowShizuku: View? = null
+    private var shizukuStatus: TextView? = null
+    private var shizukuAction: TextView? = null
+    private val shizukuListener: (ShizukuInputBackend.State) -> Unit = {
+        mainHandler.post { refreshShizukuStatus(); refreshStatus() }
+    }
     private var rowLaunch: View? = null
     private var pathingRow: View? = null
     private var pathingStatus: TextView? = null
     var onPathingStart: (() -> Boolean)? = null
     var onPathingOpen: (() -> Unit)? = null
     var onPathingStop: (() -> Unit)? = null
+    var onPathingPauseToggle: (() -> Unit)? = null
     private var pathingStart: ImageButton? = null
     private var routeRunning = false
     private var readoutRunning = false
+    private var pathingPaused = false
     private var progress: PathingProgress? = null
     private var pathingSummary = "未选择路线"
     private var hasRouteSelection = false
@@ -162,18 +167,6 @@ class OverlayWindowController(
     }
 
     private val idleFadeRunnable = Runnable { fadeBubble(IDLE_ALPHA) }
-    private var a11yWarningReady = false
-    private val refreshA11ySoon = Runnable { refreshStatus() }
-    private val refreshA11yLater = Runnable {
-        a11yWarningReady = true
-        refreshStatus()
-    }
-    private var a11yReceiverRegistered = false
-    private val a11yReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            refreshStatus()
-        }
-    }
 
     private val settingsListener: (TriggerSettings) -> Unit = { settings ->
         updatingUi = true
@@ -185,6 +178,7 @@ class OverlayWindowController(
             autoLaunchChip?.isSelected = settings.autoLaunchGenshinEnabled
             applyFeatureEnabled(settings)
             refreshLaunchHint()
+            refreshShizukuStatus()
             refreshStatus()
         } finally {
             updatingUi = false
@@ -202,8 +196,8 @@ class OverlayWindowController(
         statusDot = root.findViewById(R.id.overlay_status_dot)
         statusText = root.findViewById<TextView>(R.id.overlay_status_text).also { text ->
             text.setOnClickListener {
-                if (InputAccessibilityService.health(themedContext) != AccessibilityServiceHealth.State.CONNECTED)
-                    InputAccessibilityService.ensureEnabled(themedContext)
+                if (!inputAvailable())
+                    requestInputChannel()
                 else if (routeRunning || readoutRunning) expandStatusBar()
             }
         }
@@ -221,6 +215,11 @@ class OverlayWindowController(
             if (!AutoPickFeature.AVAILABLE) settingsRepository.setAutoPickEnabled(false)
         }
         rowLaunch = root.findViewById(R.id.overlay_row_launch)
+        rowShizuku = root.findViewById(R.id.overlay_row_shizuku)
+        shizukuStatus = root.findViewById<TextView>(R.id.overlay_shizuku_status)
+        shizukuAction = root.findViewById<TextView>(R.id.overlay_shizuku_action).also {
+            it.setOnClickListener { requestInputChannel() }
+        }
         pathingRow = root.findViewById(R.id.overlay_row_pathing)
         pathingStatus = root.findViewById<TextView>(R.id.overlay_pathing_status).apply { text = pathingSummary }
         pathingStart = root.findViewById(R.id.overlay_pathing_start)
@@ -251,8 +250,7 @@ class OverlayWindowController(
         root.findViewById<View>(R.id.overlay_bilibili).setOnClickListener { openBilibiliSpace() }
         root.findViewById<View>(R.id.overlay_exit).setOnClickListener { exitAssistant() }
         root.findViewById<TextView>(R.id.overlay_warning_action).setOnClickListener {
-            if (InputAccessibilityService.health(themedContext) != AccessibilityServiceHealth.State.CONNECTED)
-                InputAccessibilityService.ensureEnabled(themedContext)
+            if (!inputAvailable()) requestInputChannel()
             else { captureInterrupted = false; settingsRepository.setScreenShareEnabled(true) }
         }
         switchEnabled?.contentDescription = "共享屏幕"
@@ -266,7 +264,7 @@ class OverlayWindowController(
                 if (!settingsRepository.get().screenShareEnabled) { hintNeedShare(); updatingUi = true
                     switchAutoSkip?.isChecked = settingsRepository.get().autoSkipEnabled; updatingUi = false }
                 else { settingsRepository.setAutoSkipEnabled(checked); BaiduAnalytics.event("auto_skip_toggle", checked.toString())
-                    if (checked) InputAccessibilityService.ensureEnabled(themedContext, "请开启无障碍权限，才能模拟点击对话选项") }
+                    if (checked && !inputAvailable()) requestInputChannel() }
             }
         }
         rowAutoSkip?.setOnClickListener { if (!settingsRepository.get().screenShareEnabled) hintNeedShare() else switchAutoSkip?.toggle() }
@@ -277,8 +275,10 @@ class OverlayWindowController(
         autoLaunchChip?.setOnClickListener { settingsRepository.setAutoLaunchGenshinEnabled(!settingsRepository.get().autoLaunchGenshinEnabled) }
         switchAutoPick?.setOnCheckedChangeListener { _, checked -> if (!updatingUi) {
             settingsRepository.setAutoPickEnabled(checked); BaiduAnalytics.event("auto_pick_toggle", checked.toString())
-            if (checked) InputAccessibilityService.ensureEnabled(themedContext, "请开启无障碍权限，才能模拟点击拾取")
+            if (checked && !inputAvailable()) requestInputChannel()
         } }
+        rowShizuku?.setOnClickListener { requestInputChannel() }
+        ShizukuInputBackend.addListener(shizukuListener)
         OverlayUi.leadingIcon(quickSkipChip!!, R.drawable.ic_ui_fast_forward, size = 14)
         OverlayUi.leadingIcon(autoLaunchChip!!, R.drawable.ic_ui_autorenew, size = 14)
         TooltipCompat.setTooltipText(quickSkipChip!!, "快速跳过：对话中点击屏幕下方继续")
@@ -293,8 +293,7 @@ class OverlayWindowController(
         windowManager.addView(root, lp)
         val mode = prefs.getInt(KEY_STATUS_MODE, if (prefs.getBoolean(KEY_LOG_VISIBLE, false)) 2 else 0)
         logExpanded = mode == 2; setLogWindowVisible(mode != 0, persist = false)
-        settingsRepository.addListener(settingsListener); startScreenWatch(); a11yWarningReady = false; registerA11yReceiver()
-        mainHandler.postDelayed(refreshA11ySoon, 400); mainHandler.postDelayed(refreshA11yLater, 2000)
+        settingsRepository.addListener(settingsListener); startScreenWatch()
         root.post { resizePanel(); rememberScreen(); clampToScreen(lp); if (!expanded) snapToEdge(lp, false); scheduleIdleFade() }
         refreshPathingAction()
     }
@@ -406,12 +405,9 @@ class OverlayWindowController(
     fun hide() {
         BaiduAnalytics.pageEnd(BaiduAnalytics.PAGE_OVERLAY_PANEL)
         stopScreenWatch()
-        unregisterA11yReceiver()
         mainHandler.removeCallbacks(idleFadeRunnable)
         mainHandler.removeCallbacks(clearTalkingRunnable)
         mainHandler.removeCallbacks(statusTick)
-        mainHandler.removeCallbacks(refreshA11ySoon)
-        mainHandler.removeCallbacks(refreshA11yLater)
         snapAnimator?.cancel()
         snapAnimator = null
         bubbleView?.animate()?.cancel()
@@ -443,6 +439,10 @@ class OverlayWindowController(
         logToggleButton = null
         rowAutoSkip = null
         rowAutoPick = null
+        rowShizuku = null
+        shizukuStatus = null
+        shizukuAction = null
+        ShizukuInputBackend.removeListener(shizukuListener)
         rowLaunch = null
         pathingRow = null
         pathingStatus = null
@@ -645,6 +645,7 @@ class OverlayWindowController(
 
     fun setRouteRunning(running: Boolean) { mainHandler.post {
         routeRunning = running
+        if (!running) pathingPaused = false
         if (running) {
             progress = null
             if (!logWindowVisible) { logExpanded = false; setLogWindowVisible(true) }
@@ -676,6 +677,12 @@ class OverlayWindowController(
         }
         rootView?.findViewById<View>(R.id.overlay_pathing_progress)?.visibility = if (routeRunning) View.VISIBLE else View.GONE
         logHandleView?.findViewById<View>(R.id.overlay_log_stop)?.visibility = if (running) View.VISIBLE else View.GONE
+        logHandleView?.findViewById<ImageButton>(R.id.overlay_log_pause)?.apply {
+            visibility = if (routeRunning) View.VISIBLE else View.GONE
+            setImageResource(if (pathingPaused) R.drawable.ic_ui_play_arrow else R.drawable.ic_ui_pause)
+            contentDescription = if (pathingPaused) "继续地图追踪" else "暂停地图追踪"
+            TooltipCompat.setTooltipText(this, contentDescription)
+        }
         logHandleView?.findViewById<ImageView>(R.id.overlay_log_icon)?.apply {
             if (running) {
                 setImageDrawable(null)
@@ -699,6 +706,12 @@ class OverlayWindowController(
         pathingStatus?.setTextColor(ContextCompat.getColor(themedContext,
             if (!routeRunning && !readoutRunning && progress?.finished != true && text != "已停止") R.color.pocket_warning else R.color.pocket_text_secondary))
         refreshStatus()
+    } }
+
+    /** 路线暂停 / 继续时由控制器通知；只影响按钮外观和状态文字。 */
+    fun setPathingPaused(paused: Boolean) { mainHandler.post {
+        pathingPaused = paused
+        refreshPathingAction(); refreshStatus()
     } }
 
     fun showCaptureInterrupted() { mainHandler.post { captureInterrupted = true; refreshStatus() } }
@@ -759,6 +772,7 @@ class OverlayWindowController(
             }
         }
         logTitle?.text = when {
+            routeRunning && pathingPaused -> "已暂停 · ${p?.let { "${it.index}/${it.total} · ${it.name}" } ?: latestPathingStatus}"
             routeRunning && p != null -> "${p.index}/${p.total} · ${p.name}"
             routeRunning -> latestPathingStatus.ifEmpty { "正在读取路线…" }
             readoutRunning -> latestPathingStatus
@@ -780,34 +794,61 @@ class OverlayWindowController(
 
     private fun isTalking(): Boolean = System.currentTimeMillis() < talkingUntilMs
 
-    private fun registerA11yReceiver() {
-        if (a11yReceiverRegistered) return
-        ContextCompat.registerReceiver(
-            context,
-            a11yReceiver,
-            IntentFilter(InputAccessibilityService.ACTION_STATE_CHANGED),
-            ContextCompat.RECEIVER_NOT_EXPORTED,
-        )
-        a11yReceiverRegistered = true
+    /** Shizuku 是唯一的注入通道，shell 进程没连上就不能点击。 */
+    private fun inputAvailable(): Boolean = ShizukuInputBackend.isReady()
+
+    /** 输入通道缺失时的修复入口：没装就提示，跑了但没授权就要授权，已授权就重新绑定。 */
+    private fun requestInputChannel() {
+        if (!ShizukuInputBackend.binderAlive()) {
+            Toast.makeText(themedContext, "请先安装并启动 Shizuku（无线调试或 root 激活）", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!ShizukuInputBackend.hasPermission()) {
+            ShizukuInputBackend.requestPermission()
+            return
+        }
+        ShizukuInputBackend.bind(context)
     }
 
-    private fun unregisterA11yReceiver() {
-        if (!a11yReceiverRegistered) return
-        try {
-            context.unregisterReceiver(a11yReceiver)
-        } catch (_: Exception) {
+    private fun refreshShizukuStatus() {
+        val view = shizukuStatus ?: return
+        val state = ShizukuInputBackend.state
+        view.text = when (state) {
+            ShizukuInputBackend.State.Ready ->
+                "已连接 · ${ShizukuInputBackend.describe() ?: "shell 注入"}"
+            ShizukuInputBackend.State.Connecting -> "正在连接 shell 进程…"
+            ShizukuInputBackend.State.NotGranted -> "未授权，点击右侧授权"
+            ShizukuInputBackend.State.NotRunning -> "未安装或未启动 Shizuku"
+            ShizukuInputBackend.State.Failed -> "连接失败，点击右侧重试"
         }
-        a11yReceiverRegistered = false
+        view.setTextColor(
+            ContextCompat.getColor(
+                themedContext,
+                when (state) {
+                    ShizukuInputBackend.State.Ready -> R.color.pocket_success
+                    ShizukuInputBackend.State.Connecting -> R.color.pocket_text_secondary
+                    else -> R.color.pocket_warning
+                },
+            ),
+        )
+        shizukuAction?.apply {
+            text = when (state) {
+                ShizukuInputBackend.State.Ready -> "已就绪"
+                ShizukuInputBackend.State.NotGranted -> "授权"
+                ShizukuInputBackend.State.Failed -> "重试"
+                else -> "刷新"
+            }
+            isEnabled = state != ShizukuInputBackend.State.Connecting
+            alpha = if (isEnabled) 1f else .5f
+        }
     }
 
     private fun refreshStatus() {
         val enabled = settingsRepository.get().screenShareEnabled
         val talking = isTalking()
-        val a11yHealth = InputAccessibilityService.health(themedContext)
-        val a11yDisconnected = a11yWarningReady && a11yHealth == AccessibilityServiceHealth.State.DISCONNECTED
-        val a11yUnavailable = a11yWarningReady && a11yHealth != AccessibilityServiceHealth.State.CONNECTED
+        val inputUnavailable = !inputAvailable()
         val colorRes = when {
-            a11yDisconnected -> R.color.overlay_status_warn
+            inputUnavailable -> R.color.overlay_status_warn
             talking -> R.color.overlay_status_on
             enabled -> R.color.overlay_status_on
             else -> R.color.overlay_status_off
@@ -818,7 +859,8 @@ class OverlayWindowController(
                 DrawableCompat.setTint(DrawableCompat.wrap(drawable).mutate(), color)
             }
         statusText?.text = when {
-            a11yUnavailable -> "无障碍异常"
+            inputUnavailable -> "Shizuku 未连接"
+            routeRunning && pathingPaused -> "已暂停"
             routeRunning -> progress?.let { "路线 ${it.index}/${it.total}" } ?: "路线执行中"
             readoutRunning -> "坐标显示中"
             talking -> "对话中"
@@ -826,13 +868,14 @@ class OverlayWindowController(
             else -> "未共享"
         }
         statusText?.setTextColor(ContextCompat.getColor(themedContext, when {
-            a11yUnavailable -> R.color.pocket_warning
+            inputUnavailable -> R.color.pocket_warning
+            routeRunning && pathingPaused -> R.color.pocket_warning
             routeRunning || readoutRunning -> R.color.pocket_primary
             talking || enabled -> R.color.pocket_success
             else -> R.color.pocket_text_secondary
         }))
-        rootView?.findViewById<View>(R.id.overlay_warning)?.visibility = if (a11yUnavailable || captureInterrupted) View.VISIBLE else View.GONE
-        rootView?.findViewById<TextView>(R.id.overlay_warning_text)?.text = if (a11yUnavailable) "无障碍未连接" else "屏幕共享被中断"
+        rootView?.findViewById<View>(R.id.overlay_warning)?.visibility = if (inputUnavailable || captureInterrupted) View.VISIBLE else View.GONE
+        rootView?.findViewById<TextView>(R.id.overlay_warning_text)?.text = if (inputUnavailable) "Shizuku 未连接" else "屏幕共享被中断"
         refreshLogTitle()
         if (expanded) resizePanel()
         val badge = chatBadge
@@ -886,9 +929,10 @@ class OverlayWindowController(
         logHandleParams = handleParams
         logBodyParams = bodyParams
         setupLogDrag(handle.findViewById(R.id.overlay_log_drag), handleParams)
+        handle.findViewById<View>(R.id.overlay_log_pause).setOnClickListener { onPathingPauseToggle?.invoke() }
         handle.findViewById<View>(R.id.overlay_log_stop).setOnClickListener { onPathingStop?.invoke() }
         handle.findViewById<View>(R.id.overlay_log_expand).setOnClickListener { logExpanded = !logExpanded; applyLogMode() }
-        listOf(R.id.overlay_log_stop, R.id.overlay_log_expand, R.id.overlay_log_close).forEach { id ->
+        listOf(R.id.overlay_log_pause, R.id.overlay_log_stop, R.id.overlay_log_expand, R.id.overlay_log_close).forEach { id ->
             handle.findViewById<View>(id).let { TooltipCompat.setTooltipText(it, it.contentDescription) }
         }
         logScroll?.layoutParams = logScroll?.layoutParams?.apply { height = dp(if (safeBounds().height() / context.resources.displayMetrics.density < 400) 100 else 200) }

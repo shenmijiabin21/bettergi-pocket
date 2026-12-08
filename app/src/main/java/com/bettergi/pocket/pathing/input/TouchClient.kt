@@ -1,8 +1,8 @@
 package com.bettergi.pocket.pathing.input
 
 /**
- * 地图追踪发到无障碍进程的触控指令。坐标都是原生屏幕像素。
- * 持续触点与瞬时触点由 [com.bettergi.pocket.input.GestureComposer] 合并派发。
+ * 地图追踪的触控指令。坐标都是原生屏幕像素。
+ * 持续触点与瞬时触点由 [ShizukuTouchClient] 交给 shell 进程的 [com.bettergi.pocket.shizuku.ShizukuInputService] 注入。
  */
 interface TouchClient {
     fun padHold(x: Int, y: Int): Boolean

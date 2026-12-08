@@ -1,0 +1,89 @@
+# Shizuku 输入通道（唯一注入通道）
+
+## 一、这是什么
+
+项目的触控注入**只走 Shizuku**：设备内 shell 权限（UID 2000）下直接注入 `MotionEvent`。
+无障碍服务（`AccessibilityService` + `dispatchGesture`）已整体移除，不再需要无障碍权限。
+
+- 仍然是**模拟操作**：事件从 `InputDispatcher` 进入，和真人手指走同一条路，不读也不改游戏数据。
+- 相比原来的无障碍方案：没有 `continueStroke` 续接约束、没有指针编号预算、
+  派发新动作不会取消旧手势、抬手可以同步确认完成。
+- 代价：必须安装 Shizuku 并激活（无线调试或 root），每次开机要重新激活；未连接时自动点击与地图追踪不可用。
+
+## 二、架构
+
+```
+App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (UID 2000)
+┌────────────────────────────────┐           ┌──────────────────────────────────┐
+│ PathExecutor / GameInput       │           │ ShizukuInputService              │
+│   ↓ TouchClient                │           │  (IShizukuInput.Stub)            │
+│ PassthroughTouchClient         │           │   PointerStream（触点状态机）     │
+│   ↓                            │           │   InputInjector                  │
+│ ShizukuTouchClient ────────────┼──Binder──▶│     InputManager.injectInputEvent│
+│                                │           │     或 Instrumentation           │
+│ TriggerEngine                  │           │        .sendPointerSync          │
+│   ↓ AutomationController       │           │                                  │
+│ ShizukuAutomationController ───┼──Binder──▶│ 同上                              │
+│                                │           │   foregroundPackage()            │
+│ ShizukuInputBackend            │◀──────────┤     UsageStats / dumpsys         │
+│   状态、授权、前台判定          │           │                                  │
+└────────────────────────────────┘           └──────────────────────────────────┘
+```
+
+关键点：Shizuku 只给「调用 Shizuku Binder 的权限」，**不会**把 App 进程变成 shell UID，
+而 `injectInputEvent` 需要 `INJECT_EVENTS`。所以注入必须放在 Shizuku 拉起的 shell 进程里。
+前台应用判定也放在 shell 进程（shell 自带 `PACKAGE_USAGE_STATS`），应用侧不再申请任何额外权限。
+
+## 三、代码落点
+
+| 文件 | 作用 |
+|---|---|
+| `aidl/com/bettergi/pocket/shizuku/IShizukuInput.aidl` | 跨进程接口：按下 / 移动 / 抬起 / 全部抬起 / 硬复位 / 前台包名 |
+| `shizuku/PointerStream.kt` | 纯逻辑触点状态机：每次注入携带全部触点、顺序稳定、动作下标正确（有单测） |
+| `shizuku/InputInjector.kt` | 注入后端：反射 `InputManager.injectInputEvent`，被拦时退到 `Instrumentation.sendPointerSync` |
+| `shizuku/ShizukuInputService.kt` | shell 端服务：构造 `MotionEvent` 注入；触点状态只有这一份；读前台应用 |
+| `shizuku/ShizukuInputBackend.kt` | App 端：探测 / 授权 / 绑定 / 状态回调 / 前台判定（1 秒缓存） |
+| `pathing/input/ShizukuTouchClient.kt` | `TouchClient` 实现，执行层（`GameInput`/`PathExecutor`）零改动 |
+| `pathing/input/PassthroughTouchClient.kt` | 注入前让开挡住落点的悬浮窗（注入按坐标派发，会被可触摸悬浮窗吃掉） |
+| `input/ShizukuAutomationController.kt` | 实时任务点击（自动对话 / 自动拾取） |
+
+已删除：`InputAccessibilityService`、`GestureComposer`、`AccessibilityBridgeProvider`、
+`AccessibilityTouchClient`、`AccessibilityAutomationController`、`AccessibilityServiceHealth`、
+`res/xml/accessibility_service_config.xml`，以及 Manifest 里的无障碍 Service / Provider。
+
+## 四、注入细节（必须实机确认）
+
+| 项 | 取值 | 原因 |
+|---|---|---|
+| `deviceId` | 第一个 `SOURCE_TOUCHSCREEN` 设备 | 虚拟 deviceId 可能被系统丢弃 |
+| `source` | `SOURCE_TOUCHSCREEN` | 否则游戏可能当成鼠标事件 |
+| `flags` | `0` | 不带 `FLAG_IS_ACCESSIBILITY_EVENT` |
+| `downTime` | 整条流共用 DOWN 时刻，UP 后清零 | 系统按 downTime 归组 |
+| 指针顺序 | 每次注入都发全部触点，顺序固定 | 否则 `InputDispatcher` 判定指针不一致并丢弃 |
+| 抬手模式 | `WAIT_FOR_FINISH` | 保证返回时触点已离开，避免残留触点挡住后续 DOWN/MOVE |
+| 按下/移动模式 | `ASYNC` | 降低单次调用延迟 |
+| 大位移 `dragStep` | 拆成 2~5 段 MOVE，段间 8 ms | 一次跨越几十像素的单个 MOVE 可能被游戏忽略 |
+| 重复抬起未知触点 | 返回 `true` | 避免把无害的重复释放当成注入失败而硬复位 |
+
+## 五、用户侧步骤
+
+1. 安装 Shizuku，用无线调试（Android 11+）或 root 激活。
+2. 打开助手 → 悬浮球面板 → **Shizuku 输入** 行，点右侧「授权」完成授权。
+3. 状态显示「已连接 · …」即可使用；显示「未安装或未启动」时自动点击与地图追踪不可用。
+
+## 六、已知代价
+
+- 需要额外安装 Shizuku，每次开机要重新激活。
+- `ShizukuInputService` 必须 public + 无参构造（同时提供 `Context` 构造），AIDL Stub 要在同一个 APK 的 dex 里（已加 keep 规则）。
+- 反射 `InputManager` 属于隐藏 API；若被拦会自动退到 `Instrumentation`（同步注入，单次更慢）。
+- 通道不可用时功能直接停用（不点、不跑路线），这是刻意的：宁可不点，也不要乱点。
+
+## 七、验证清单
+
+- [ ] 单点：注入 DOWN → 若干 MOVE → UP，开发者选项「显示点按操作反馈」能看到落点。
+- [ ] 多点：摇杆按住 + 视角拖动 + 点按同时存在 2 秒，三个触点都在。
+- [ ] 双指缩放：大地图 pinch 正常，结束后无残留触点。
+- [ ] 释放：路线结束 / 停止后 `releaseAllAndWait` 返回 true。
+- [ ] 前台判定：切到别的应用再切回原神，地图追踪能正确停止 / 恢复。
+- [ ] 断连：杀掉 Shizuku 后点击与路线立即停止并给出提示，不产生乱点。
+- [ ] 稳定性：同一条特产路线连跑 10 次，比较完成率与残留触点。

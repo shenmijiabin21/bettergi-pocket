@@ -8,12 +8,13 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 地图追踪的触控先让开挡住落点的悬浮窗，再把笔画交给无障碍服务。
+ * 地图追踪的触控先让开挡住落点的悬浮窗，再把笔画交给 Shizuku 注入。
+ * 注入事件按坐标派发，落在可触摸的悬浮窗上会被它吃掉，所以穿透仍然必需。
  * 悬浮窗标志只能在主线程改，所以从路线线程进来时会切过去等它改完再派发。
  */
 class PassthroughTouchClient(
     private val overlay: OverlayWindowController,
-    private val delegate: TouchClient = AccessibilityTouchClient,
+    private val delegate: TouchClient = ShizukuTouchClient(),
 ) : TouchClient {
     private val main = Handler(Looper.getMainLooper())
     private var holdArmed = false
@@ -69,18 +70,18 @@ class PassthroughTouchClient(
                 return false
             }
         }
-        return onMain {
-            val ok = delegate.tap(x, y, durationMs)
-            if (armed) scheduleRestore(if (ok) durationMs + RESTORE_DELAY_MS else 0L)
-            ok
-        }
+        // 注入在调用线程执行：Shizuku 通道要按住 durationMs 再抬手，放到主线程会卡住界面。
+        val ok = delegate.tap(x, y, durationMs)
+        if (armed) scheduleRestore(if (ok) durationMs + RESTORE_DELAY_MS else 0L)
+        return ok
     }
 
-    override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean = onMain {
-        val armed = overlay.prepareAreaPassthrough(x1, y1, x2, y2)
+    override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean {
+        var armed = false
+        if (!onMain { armed = overlay.prepareAreaPassthrough(x1, y1, x2, y2); true }) return false
         val ok = delegate.swipe(x1, y1, x2, y2, durationMs)
         if (armed) scheduleRestore(if (ok) durationMs + RESTORE_DELAY_MS else 0L)
-        ok
+        return ok
     }
 
     override fun dragBegin(x: Int, y: Int): Boolean = onMain {
@@ -94,12 +95,17 @@ class PassthroughTouchClient(
         ok
     }
 
-    override fun pinch(centerX: Int, centerY: Int, startSpan: Int, endSpan: Int, durationMs: Long): Boolean = onMain {
+    override fun pinch(centerX: Int, centerY: Int, startSpan: Int, endSpan: Int, durationMs: Long): Boolean {
         val radius = (maxOf(startSpan, endSpan) + 1) / 2
-        val armed = overlay.prepareAreaPassthrough(centerX - radius, centerY, centerX + radius, centerY)
+        var armed = false
+        if (!onMain {
+                armed = overlay.prepareAreaPassthrough(centerX - radius, centerY, centerX + radius, centerY)
+                true
+            }
+        ) return false
         val ok = delegate.pinch(centerX, centerY, startSpan, endSpan, durationMs)
         if (armed) scheduleRestore(if (ok) durationMs + RESTORE_DELAY_MS else 0L)
-        ok
+        return ok
     }
 
     override fun dragStep(x: Int, y: Int, durationMs: Long): Boolean = onMain {
@@ -161,9 +167,10 @@ class PassthroughTouchClient(
         repeat(armed) { overlay.restoreClickPassthrough() }
     }
 
+    /** 恢复穿透只能在主线程执行，所以这里统一 post，调用线程不限。 */
     private fun scheduleRestore(delayMs: Long) {
         if (delayMs <= 0L) {
-            overlay.restoreClickPassthrough()
+            main.post { overlay.restoreClickPassthrough() }
         } else {
             main.postDelayed({ overlay.restoreClickPassthrough() }, delayMs)
         }

@@ -122,7 +122,14 @@ class GameInput(
             // 到边缘后先抬手，下一帧从中心重新按下，避免把回中动作算成反向转动。
             return releaseView()
         }
-        if (!client.dragStep(nextX, current.second, CameraControl.SWIPE_MS)) return InputResult.Failed
+        if (!client.dragStep(nextX, current.second, CameraControl.SWIPE_MS)) {
+            // 视角触点被外部释放（例如暂停）时重新按下，本帧不再移动，下一帧从中心继续闭环。
+            viewTouch = null
+            val restart = area.centerX to area.centerY
+            if (!client.dragBegin(restart.first, restart.second)) return InputResult.Failed
+            viewTouch = restart
+            return InputResult.Ok
+        }
         viewTouch = nextX to current.second
         return InputResult.Ok
     }
@@ -217,5 +224,5 @@ class GameInput(
 
 /** 释放失败必须退出整个批次，不能被当作普通路线失败后继续下一条。 */
 class TouchReleaseException : java.util.concurrent.CancellationException(
-    "触点释放未确认，请关闭再重新开启无障碍服务后重试",
+    "触点释放未确认，请确认 Shizuku 仍在运行并已授权后重试",
 )

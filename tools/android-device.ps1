@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('doctor','build','deploy','launch','game','permissions','capture','tap','a11y-tap','a11y-status','swipe','key','logs','status')]
+    [ValidateSet('doctor','build','deploy','launch','game','permissions','capture','tap','shizuku-tap','shizuku-status','swipe','key','logs','status')]
     [string]$Action = 'doctor',
     [string]$Serial = $env:ANDROID_SERIAL,
     [string]$Sdk = $env:ANDROID_HOME,
@@ -14,7 +14,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $package = 'com.bettergi.pocket'
-$component = "$package/.input.InputAccessibilityService"
 if (!$Sdk) { $Sdk = $env:ANDROID_SDK_ROOT }
 if (!$Sdk -and (Test-Path "$root/local.properties")) {
     $line = Get-Content "$root/local.properties" | Where-Object { $_ -match '^sdk\.dir=' } | Select-Object -First 1
@@ -120,16 +119,14 @@ switch ($Action) {
         LaunchApp $GamePackage
     }
     'permissions' {
-        # Preserve other accessibility services already enabled on the user's tablet.
-        $existing = ((AdbCall @('shell','settings','get','secure','enabled_accessibility_services')) -join '').Trim()
-        $services = @($existing.Split(':') | Where-Object { $_ -and $_ -ne 'null' })
-        if ($component -notin $services -and "$package/$package.input.InputAccessibilityService" -notin $services) {
-            $services += $component
-            AdbCall @('shell','settings','put','secure','enabled_accessibility_services',($services -join ':'))
-        }
-        AdbCall @('shell','settings','put','secure','accessibility_enabled','1')
+        # 触控注入只走 Shizuku，不再改无障碍设置；Shizuku 需要用户自己用无线调试或 root 激活。
         AdbCall @('shell','appops','set',$package,'SYSTEM_ALERT_WINDOW','allow')
-        AdbCall @('shell','dumpsys','accessibility')
+        $shizuku = AdbCall @('shell','pm','list','packages','moe.shizuku.manager')
+        if (($shizuku -join '') -notmatch 'moe\.shizuku\.manager') {
+            Write-Warning 'Shizuku 未安装：自动点击与地图追踪不可用。'
+        } else {
+            Write-Warning 'Shizuku 已安装；请确认服务在运行并已给本应用授权（悬浮球面板 → Shizuku 输入）。'
+        }
     }
     'capture' {
         $dir = ArtifactDir
@@ -142,26 +139,25 @@ switch ($Action) {
         # UIAutomator temporarily suppresses accessibility services on this tablet.
         # Keep ordinary screenshots nonintrusive; only request UI XML explicitly.
         if ($IncludeUiDump) {
-            Write-Warning 'UIAutomator may reconnect accessibility services and reset foreground detection. Switch Home -> game afterwards.'
+            Write-Warning 'UIAutomator 可能打断 Shizuku 的前台判定；抓完后切回 Home → 游戏。'
             AdbCall @('shell','uiautomator','dump','/data/local/tmp/bgi-window.xml') | Set-Content "$dir/ui-dump-status.txt" -Encoding UTF8
             AdbCall @('pull','/data/local/tmp/bgi-window.xml',"$dir/window.xml")
         }
         AdbCall @('shell','dumpsys','activity','activities') | Set-Content "$dir/activities.txt" -Encoding UTF8
-        AdbCall @('shell','dumpsys','accessibility') | Set-Content "$dir/accessibility.txt" -Encoding UTF8
         AdbCall @('shell','dumpsys','media_projection') | Set-Content "$dir/media-projection.txt" -Encoding UTF8
         AdbCall @('logcat','-d','-t','2000','-v','threadtime') | Set-Content "$dir/logcat.txt" -Encoding UTF8
         "Artifacts: $dir"
     }
     'tap' { AdbCall @('shell','input','tap',"$X","$Y") }
-    'a11y-tap' {
+    'shizuku-tap' {
         $result = AdbCall @('shell','am','broadcast','--include-stopped-packages','-n',"$package/.debug.DeviceAutomationReceiver",'-a',"$package.debug.TAP",'--ei','x',"$X",'--ei','y',"$Y",'--ei','duration',"$Duration")
         $result
-        if (($result -join "`n") -notmatch 'gestureAccepted=true') { throw 'Accessibility gesture rejected; install debug APK and check a11y-status.' }
+        if (($result -join "`n") -notmatch 'gestureAccepted=true') { throw 'Shizuku injection rejected; install debug APK and check shizuku-status.' }
     }
-    'a11y-status' {
+    'shizuku-status' {
         $result = AdbCall @('shell','am','broadcast','--include-stopped-packages','-n',"$package/.debug.DeviceAutomationReceiver",'-a',"$package.debug.STATUS")
         $result
-        if (($result -join "`n") -notmatch 'connected=true') { throw 'Accessibility service not connected or debug receiver missing.' }
+        if (($result -join "`n") -notmatch 'connected=true') { throw 'Shizuku input service not connected or debug receiver missing.' }
     }
     'swipe' { AdbCall @('shell','input','swipe',"$X","$Y","$X2","$Y2","$Duration") }
     'key' { AdbCall @('shell','input','keyevent',$KeyCode) }

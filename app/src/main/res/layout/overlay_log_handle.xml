@@ -5,6 +5,7 @@
         <TextView android:id="@+id/overlay_log_title" style="@style/Pocket.Text.Label" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp" android:maxLines="1" android:ellipsize="end" android:text="等待识别"/>
     </LinearLayout>
     <TextView android:id="@+id/overlay_log_elapsed" style="@style/Pocket.Text.Caption" android:layout_width="wrap_content" android:layout_height="wrap_content" android:paddingHorizontal="4dp" android:visibility="gone"/>
+    <ImageButton style="@style/Pocket.IconButton" android:id="@+id/overlay_log_pause" android:src="@drawable/ic_ui_pause" android:contentDescription="暂停地图追踪" app:tint="@color/pocket_primary" android:visibility="gone"/>
     <ImageButton style="@style/Pocket.IconButton" android:id="@+id/overlay_log_stop" android:src="@drawable/ic_ui_stop" android:contentDescription="停止地图追踪" app:tint="@color/pocket_error"/>
     <ImageButton style="@style/Pocket.IconButton" android:id="@+id/overlay_log_expand" android:src="@drawable/ic_ui_expand_more" android:contentDescription="展开或收起日志" app:tint="@color/pocket_text_secondary"/>
     <ImageButton style="@style/Pocket.IconButton" android:id="@+id/overlay_log_close" android:src="@drawable/ic_ui_close" android:contentDescription="隐藏状态条" app:tint="@color/pocket_text_secondary"/>

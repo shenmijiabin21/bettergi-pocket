@@ -1,0 +1,183 @@
+package com.bettergi.pocket.shizuku
+
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import android.view.InputDevice
+import android.view.MotionEvent
+
+/**
+ * 运行在 Shizuku 拉起的 shell 进程（UID 2000）里，拥有 `INJECT_EVENTS`。
+ *
+ * 必须 public 且保留无参构造：Shizuku 用 APK 的 dex 直接加载这个类。
+ * 同时提供 `Context` 构造，Shizuku 传 Context 时可以读前台应用；不传时退到 `dumpsys`。
+ * 不要在这里用应用自己的单例，进程里拿不到。
+ *
+ * 触点状态只在这里维护一份（[PointerStream]），App 端只发「按下/移动/抬起」这类高层指令，
+ * 因此多触点的一致性由同一处保证，不受 App 端多线程影响。
+ */
+class ShizukuInputService() : IShizukuInput.Stub() {
+
+    private var appContext: Context? = null
+
+    constructor(context: Context) : this() {
+        appContext = context.applicationContext
+    }
+
+    private val stream = PointerStream()
+    private val injector = InputInjector.resolve()
+    private var downTime = 0L
+
+    override fun touchDeviceId(): Int = injector.deviceId
+
+    override fun describe(): String = injector.describe()
+
+    override fun foregroundPackage(): String = ForegroundReader.read(appContext)
+
+    @Synchronized
+    override fun down(id: String, x: Int, y: Int): Boolean = send(stream.down(id, x, y))
+
+    @Synchronized
+    override fun move(id: String, x: Int, y: Int): Boolean = send(stream.move(id, x, y))
+
+    @Synchronized
+    override fun up(id: String): Boolean {
+        // 触点已经不在状态里：视为「早已抬起」，返回成功。
+        // 否则 App 端会把一次无害的重复释放当成注入失败，进而硬复位打断正在按住的摇杆。
+        val frame = stream.up(id) ?: return true
+        return send(frame)
+    }
+
+    @Synchronized
+    override fun releaseAll(): Boolean {
+        var ok = true
+        stream.releaseAll().forEach { ok = send(it) && ok }
+        downTime = 0L
+        return ok
+    }
+
+    @Synchronized
+    override fun reset() {
+        stream.clear()
+        downTime = 0L
+    }
+
+    private fun send(frame: PointerFrame?): Boolean {
+        val target = frame ?: return false
+        val now = SystemClock.uptimeMillis()
+        if (target.startsStream || downTime == 0L) downTime = now
+
+        val properties = Array(target.pointerCount) { index ->
+            MotionEvent.PointerProperties().apply {
+                id = target.pointerIds[index]
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            }
+        }
+        val coords = Array(target.pointerCount) { index ->
+            MotionEvent.PointerCoords().apply {
+                x = target.xs[index]
+                y = target.ys[index]
+                pressure = 1f
+                size = 1f
+            }
+        }
+
+        val event = MotionEvent.obtain(
+            downTime,
+            now,
+            encodeAction(target),
+            target.pointerCount,
+            properties,
+            coords,
+            0, // metaState
+            0, // buttonState
+            1f, // xPrecision
+            1f, // yPrecision
+            injector.deviceId,
+            0, // edgeFlags
+            InputDevice.SOURCE_TOUCHSCREEN,
+            0, // flags：不带 FLAG_IS_ACCESSIBILITY_EVENT
+        )
+
+        // 抬手用同步模式，保证返回时触点确实已经离开，避免残留触点挡住后续 DOWN/MOVE。
+        val mode = if (target.kind == PointerEventKind.UP || target.kind == PointerEventKind.POINTER_UP) {
+            InputInjector.MODE_WAIT_FOR_FINISH
+        } else {
+            InputInjector.MODE_ASYNC
+        }
+        val ok = injector.inject(event, mode)
+        event.recycle()
+        if (target.endsStream) downTime = 0L
+        if (!ok) Log.w(TAG, "注入失败 $target")
+        return ok
+    }
+
+    private fun encodeAction(frame: PointerFrame): Int = when (frame.kind) {
+        PointerEventKind.DOWN -> MotionEvent.ACTION_DOWN
+        PointerEventKind.UP -> MotionEvent.ACTION_UP
+        PointerEventKind.MOVE -> MotionEvent.ACTION_MOVE
+        PointerEventKind.POINTER_DOWN ->
+            MotionEvent.ACTION_POINTER_DOWN or (frame.actionIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+        PointerEventKind.POINTER_UP ->
+            MotionEvent.ACTION_POINTER_UP or (frame.actionIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+    }
+
+    private companion object {
+        const val TAG = "BetterGI.Shizuku"
+    }
+}
+
+/**
+ * 前台应用判定。shell UID 自带 `PACKAGE_USAGE_STATS`，所以不需要在应用里再申请任何权限；
+ * 拿不到 Context 或使用记录时退到 `dumpsys activity activities`。
+ */
+private object ForegroundReader {
+
+    private const val LOOKBACK_MS = 6 * 60 * 60 * 1000L
+
+    private val TRANSIENT_PACKAGES = setOf(
+        "android",
+        "com.android.systemui",
+        "com.android.settings",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+    )
+
+    fun read(context: Context?): String {
+        fromUsageStats(context)?.let { return it }
+        fromDumpsys()?.let { return it }
+        return ""
+    }
+
+    private fun fromUsageStats(context: Context?): String? {
+        val ctx = context ?: return null
+        val manager = ctx.getSystemService(UsageStatsManager::class.java) ?: return null
+        val end = System.currentTimeMillis()
+        val events = manager.queryEvents(end - LOOKBACK_MS, end) ?: return null
+        val event = UsageEvents.Event()
+        var last: String? = null
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.eventType != UsageEvents.Event.MOVE_TO_FOREGROUND) continue
+            val pkg = event.packageName ?: continue
+            if (pkg == ctx.packageName || pkg in TRANSIENT_PACKAGES) continue
+            last = pkg
+        }
+        return last
+    }
+
+    private fun fromDumpsys(): String? = try {
+        val process = Runtime.getRuntime().exec(arrayOf("dumpsys", "activity", "activities"))
+        val text = process.inputStream.bufferedReader().use { it.readText() }
+        process.waitFor()
+        val line = text.lineSequence()
+            .firstOrNull { it.contains("mResumedActivity") || it.contains("topResumedActivity") }
+        val component = line?.substringAfter(" u0 ", "")?.trim()?.substringBefore(' ')
+        component?.substringBefore('/')?.takeIf { it.contains('.') }
+    } catch (t: Throwable) {
+        Log.w("BetterGI.Shizuku", "dumpsys 读取前台应用失败", t)
+        null
+    }
+}

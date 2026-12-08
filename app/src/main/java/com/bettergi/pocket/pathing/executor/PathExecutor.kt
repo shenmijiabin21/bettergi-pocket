@@ -59,6 +59,8 @@ class PathExecutor(
     private var lastPickupAtMs = 0L
     private var pickupWarned = false
     private var routeActions: Set<PathAction> = emptySet()
+    /** 已处理到的暂停次数。暂停时触点被全部释放，恢复后按住状态需要重建。 */
+    private var seenPauseEpoch = 0
 
     fun execute(route: PathingRoute): PathingResult = input.withReleasedInput { executeRoute(route) }
 
@@ -220,6 +222,11 @@ class PathExecutor(
         input.holdForward()
         while (!runtime.cancelled) {
             if (!input.holdForward().succeeded) throw HandledException("摇杆手势派发失败，停止当前任务")
+            if (runtime.pauseEpoch != seenPauseEpoch) {
+                // 暂停期间触点已全部释放，恢复后需要重新按住冲刺。
+                seenPauseEpoch = runtime.pauseEpoch
+                sprintHeld = false
+            }
             frame++
             if (nowMs() - started > 240_000L) {
                 throw RetryException("路径点执行超时，放弃整条路径")

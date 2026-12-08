@@ -41,6 +41,15 @@
                         <TextView style="@style/Pocket.Text" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="自动拾取"/>
                         <androidx.appcompat.widget.SwitchCompat android:id="@+id/overlay_switch_auto_pick" android:layout_width="wrap_content" android:layout_height="wrap_content" android:contentDescription="切换功能" app:thumbTint="@color/overlay_switch_thumb" app:trackTint="@color/overlay_switch_track"/>
                     </LinearLayout>
+                    <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginStart="44dp" android:background="@color/pocket_divider"/>
+                    <LinearLayout android:id="@+id/overlay_row_shizuku" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="44dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="4dp">
+                        <ImageView android:layout_width="20dp" android:layout_height="20dp" android:layout_marginEnd="12dp" android:src="@drawable/ic_ui_shield" app:tint="@color/pocket_text_secondary" android:importantForAccessibility="no"/>
+                        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                            <TextView style="@style/Pocket.Text" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Shizuku 输入"/>
+                            <TextView android:id="@+id/overlay_shizuku_status" style="@style/Pocket.Text.Caption" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="未连接" android:maxLines="2"/>
+                        </LinearLayout>
+                        <TextView android:id="@+id/overlay_shizuku_action" style="@style/Pocket.Text.Label" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minWidth="48dp" android:minHeight="28dp" android:gravity="center" android:paddingHorizontal="8dp" android:text="授权" android:background="@drawable/bg_pocket_chip" android:textColor="@color/pocket_primary"/>
+                    </LinearLayout>
                 </LinearLayout>
                 <LinearLayout android:id="@+id/overlay_group_pathing" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="vertical" android:background="@drawable/bg_pocket_group">
                     <LinearLayout android:id="@+id/overlay_row_pathing" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="44dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="4dp">

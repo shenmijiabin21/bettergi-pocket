@@ -6,7 +6,6 @@ import android.os.Build
 import android.os.Process
 import android.util.Log
 import com.bettergi.pocket.analytics.BaiduAnalytics
-import com.bettergi.pocket.input.InputAccessibilityService
 import com.bettergi.pocket.pathing.map.AndroidMapAssetSource
 import com.bettergi.pocket.pathing.map.MapManager
 import com.bettergi.pocket.recognition.ocr.OcrFactory
@@ -16,8 +15,9 @@ import java.io.File
 class PocketApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        InputAccessibilityService.attach(this)
         if (currentProcessName() != packageName) return
+        // Shizuku 的授权与 Binder 监听只在主进程注册；shell 进程由 Shizuku 自己拉起。
+        com.bettergi.pocket.shizuku.ShizukuInputBackend.attach(this)
         // 只准备主进程的统计配置；SDK 在用户授权且进入应用后才启动。
         BaiduAnalytics.prepare(this)
         if (!OpenCvRuntime.ensureLoaded()) {
