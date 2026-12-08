@@ -3,7 +3,9 @@ package com.bettergi.pocket.shizuku
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.os.Binder
 import android.os.Build
+import android.os.Parcel
 import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
@@ -33,20 +35,63 @@ class ShizukuInputService() : IShizukuInput.Stub() {
     private val injector = InputInjector.resolve()
     private var downTime = 0L
 
-    override fun touchDeviceId(): Int = injector.deviceId
+    /** 最近一次调用方（App 进程）的 PID，看门狗用它判断客户端是否还活着。 */
+    @Volatile
+    private var clientPid: Int = 0
 
-    override fun describe(): String = injector.describe()
+    /** 客户端包名，用来防止 PID 被别的进程复用后误判。 */
+    private val clientPackage: String? = appContext?.packageName ?: selfPackageName()
 
-    override fun foregroundPackage(): String = ForegroundReader.read(appContext)
+    private val watchdog = Thread({
+        while (true) {
+            try {
+                Thread.sleep(WATCHDOG_INTERVAL_MS)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            val pid = clientPid
+            if (pid <= 0) continue
+            if (isProcessAlive(pid)) continue
+            Log.i(TAG, "客户端进程 $pid 已不存在，抬起全部触点后退出 shell 进程")
+            runCatching { releaseAll() }
+            android.os.Process.killProcess(android.os.Process.myPid())
+            return@Thread
+        }
+    }, "ShizukuWatchdog").apply {
+        isDaemon = true
+        start()
+    }
+
+    override fun touchDeviceId(): Int {
+        rememberCaller()
+        return injector.deviceId
+    }
+
+    override fun describe(): String {
+        rememberCaller()
+        return injector.describe()
+    }
+
+    override fun foregroundPackage(): String {
+        rememberCaller()
+        return ForegroundReader.read(appContext)
+    }
 
     @Synchronized
-    override fun down(id: String, x: Int, y: Int): Boolean = send(stream.down(id, x, y))
+    override fun down(id: String, x: Int, y: Int): Boolean {
+        rememberCaller()
+        return send(stream.down(id, x, y))
+    }
 
     @Synchronized
-    override fun move(id: String, x: Int, y: Int): Boolean = send(stream.move(id, x, y))
+    override fun move(id: String, x: Int, y: Int): Boolean {
+        rememberCaller()
+        return send(stream.move(id, x, y))
+    }
 
     @Synchronized
     override fun up(id: String): Boolean {
+        rememberCaller()
         // 触点已经不在状态里：视为「早已抬起」，返回成功。
         // 否则 App 端会把一次无害的重复释放当成注入失败，进而硬复位打断正在按住的摇杆。
         val frame = stream.up(id) ?: return true
@@ -55,6 +100,7 @@ class ShizukuInputService() : IShizukuInput.Stub() {
 
     @Synchronized
     override fun releaseAll(): Boolean {
+        rememberCaller()
         var ok = true
         stream.releaseAll().forEach { ok = send(it) && ok }
         downTime = 0L
@@ -71,6 +117,21 @@ class ShizukuInputService() : IShizukuInput.Stub() {
     override fun forget(id: String) {
         stream.forget(id)
         if (stream.isEmpty) downTime = 0L
+    }
+
+    /**
+     * Shizuku 销毁用户服务时只发一条 `USER_SERVICE_TRANSACTION_destroy` 事务，
+     * 不会包装我们的 Binder（见 `rikka.shizuku.server.UserService.create`）。
+     * 不处理它的话，解绑或客户端退出后 shell 进程会一直残留。
+     */
+    override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+        if (code == USER_SERVICE_TRANSACTION_DESTROY) {
+            Log.i(TAG, "收到 Shizuku 销毁指令，先抬起全部触点再退出 shell 进程")
+            runCatching { releaseAll() }
+            android.os.Process.killProcess(android.os.Process.myPid())
+            return true
+        }
+        return super.onTransact(code, data, reply, flags)
     }
 
     private fun send(frame: PointerFrame?): Boolean {
@@ -136,6 +197,44 @@ class ShizukuInputService() : IShizukuInput.Stub() {
 
     private companion object {
         const val TAG = "BetterGI.Shizuku"
+
+        /** `rikka.shizuku.ShizukuApiConstants.USER_SERVICE_TRANSACTION_destroy` */
+        const val USER_SERVICE_TRANSACTION_DESTROY = 16777115
+
+        /** 客户端存活检查周期：应用被系统杀掉后，shell 进程最多再活这么久。 */
+        const val WATCHDOG_INTERVAL_MS = 5000L
+    }
+
+    private fun rememberCaller() {
+        val pid = Binder.getCallingPid()
+        if (pid > 0) clientPid = pid
+    }
+
+    /** 没有 Context 时从自身进程名反推包名（`包名:后缀`）。 */
+    private fun selfPackageName(): String? = try {
+        java.io.File("/proc/self/cmdline").readBytes()
+            .takeWhile { it != 0.toByte() }
+            .toByteArray()
+            .toString(Charsets.UTF_8)
+            .substringBefore(':')
+            .takeIf { it.isNotBlank() }
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun isProcessAlive(pid: Int): Boolean {
+        if (!java.io.File("/proc/$pid").exists()) return false
+        val expected = clientPackage ?: return true
+        return try {
+            val cmdline = java.io.File("/proc/$pid/cmdline").readBytes()
+                .takeWhile { it != 0.toByte() }
+                .toByteArray()
+                .toString(Charsets.UTF_8)
+            cmdline == expected || cmdline.startsWith("$expected:")
+        } catch (_: Throwable) {
+            // 读不到 cmdline 时保守认为还活着，避免误杀正在运行的客户端。
+            true
+        }
     }
 }
 

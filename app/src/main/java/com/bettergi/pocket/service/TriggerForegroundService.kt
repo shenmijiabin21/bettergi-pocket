@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import android.widget.Toast
 import com.bettergi.pocket.BuildConfig
@@ -62,6 +64,9 @@ class TriggerForegroundService : Service() {
 
     @Volatile
     private var shutDown = false
+
+    @Volatile
+    private var processExitScheduled = false
 
     private val settingsListener: (TriggerSettings) -> Unit = { settings ->
         if (settings.screenShareEnabled) {
@@ -231,6 +236,9 @@ class TriggerForegroundService : Service() {
             ACTION_STOP -> {
                 shutdown()
                 stopSelf()
+                // 用户明确要求「完全退出」：清理完成后结束进程，避免进程留在缓存里、
+                // 也避免 Shizuku 的 shell 端用户服务因为客户端不退出而残留。
+                exitProcess()
             }
             ACTION_CAPTURE_RESULT -> {
                 requestingCapturePermission = false
@@ -279,9 +287,24 @@ class TriggerForegroundService : Service() {
         settingsRepository.removeListener(settingsListener)
         shutdown()
         super.onDestroy()
+        // 服务被系统回收时同样不留进程，避免 shell 端用户服务变成孤儿。
+        exitProcess()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /**
+     * 结束本进程。清理（释放触点、解绑 Shizuku、停止屏幕共享、移除悬浮窗）都已在 [shutdown] 里同步完成，
+     * 这里延迟一小段时间再杀，给主线程上排队的收尾工作（悬浮窗移除、穿透恢复）留出时间。
+     */
+    private fun exitProcess() {
+        if (processExitScheduled) return
+        processExitScheduled = true
+        Handler(Looper.getMainLooper()).postDelayed({
+            Log.i(TAG, "退出进程 pid=${android.os.Process.myPid()}")
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }, EXIT_DELAY_MS)
+    }
 
     private fun shutdown() {
         if (shutDown) return
@@ -491,5 +514,8 @@ class TriggerForegroundService : Service() {
 
         private const val NOTIFICATION_CHANNEL_ID = "bettergi_pocket_trigger"
         private const val NOTIFICATION_ID = 1001
+
+        /** 退出前留给主线程收尾的时间。 */
+        private const val EXIT_DELAY_MS = 300L
     }
 }

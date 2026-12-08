@@ -51,6 +51,15 @@ class DeviceAutomationReceiver : BroadcastReceiver() {
             }
         }
         if (intent.action != ACTION_TAP) {
+            if (intent.action == ACTION_STOP_APP) {
+                // 等价于点悬浮窗的关闭按钮：走服务自己的 ACTION_STOP。
+                context.startService(
+                    Intent(context, TriggerForegroundService::class.java)
+                        .setAction(TriggerForegroundService.ACTION_STOP),
+                )
+                setResult(0, "stop requested", null)
+                return
+            }
             setResult(1, "unsupported action", null)
             return
         }
@@ -87,6 +96,7 @@ class DeviceAutomationReceiver : BroadcastReceiver() {
         private const val ACTION_HUD = "com.bettergi.pocket.debug.HUD"
         private const val ACTION_STATUS = "com.bettergi.pocket.debug.STATUS"
         private const val ACTION_TAP = "com.bettergi.pocket.debug.TAP"
+        private const val ACTION_STOP_APP = "com.bettergi.pocket.debug.STOP_APP"
         private const val ACTION_START_READOUT = "com.bettergi.pocket.debug.PATHING_READOUT"
         private const val ACTION_STOP_PATHING = "com.bettergi.pocket.debug.PATHING_STOP"
         private const val ACTION_CAPTURE = "com.bettergi.pocket.debug.CAPTURE"

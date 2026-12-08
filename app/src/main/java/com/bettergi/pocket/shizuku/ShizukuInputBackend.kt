@@ -314,11 +314,12 @@ object ShizukuInputBackend {
             bindStartedAtMs = SystemClock.elapsedRealtime()
         }
         notifyState()
-        // daemon(false)：所有连接断开后 shell 进程自行退出，避免应用被杀时残留进程。
+        // daemon(true)：重新绑定时复用已有 shell 进程，不再每次新起一个（旧的会变孤儿）。
+        // 退出仍靠 unbind(remove=true) 触发 Shizuku 的销毁事务，shell 端会抬起触点后自行退出。
         val args = Shizuku.UserServiceArgs(
             ComponentName(ctx.packageName, ShizukuInputService::class.java.name),
         )
-            .daemon(false)
+            .daemon(true)
             .tag("bettergi-input")
             // Shizuku 13.1.5 的 UserServiceArgs.forAdd 要求后缀非空，缺了会在 bindUserService 里直接抛 NPE。
             // 服务端用它拼进程名：`包名:后缀`。
