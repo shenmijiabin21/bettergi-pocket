@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidateSet('doctor','build','deploy','launch','game','permissions','capture','tap','shizuku-tap','shizuku-status','swipe','key','logs','status')]
     [string]$Action = 'doctor',

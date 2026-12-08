@@ -46,6 +46,45 @@
 
 自动使用小道具支持独立启用开关，使用间隔可通过系统数字键盘输入秒数（如 `0.5`），最多 3 位小数。输入后自动保存，关闭开关会保留间隔。
 
+## 构建与打包
+
+```powershell
+# 剧情版：不需要任何地图资源，约 44 MB
+./gradlew.bat :app:assembleDebug -PincludePathing=false
+
+# 完整版：必须先同步地图与路线资源（不进 git），约 255 MB
+./tools/prepare-ci-pathing-assets.ps1 -RouteDir <bettergi-scripts-list 仓库>\repo\pathing
+./gradlew.bat :app:assembleDebug
+```
+
+### 环境
+
+- **JDK 17+**（AGP 9 / Gradle 9 的最低要求；系统只有 Java 8 时会直接失败）
+- **Android SDK**：`platforms;android-36.1`、`build-tools;36.x`；完整版还要 `ndk;28.2.13676358` 与 `cmake;3.22.1`（版本以 `app/build.gradle.kts` 为准）
+- 没有 `local.properties` 时用环境变量 `ANDROID_HOME` 指定 SDK
+
+### 完整版必须先同步资源
+
+`app/src/main/assets/pathing/` 下的地图底图、传送点 `tp.json` 和特产路线**都不进 git**（约 198 MiB，被 `.gitignore` 排除），仓库里只有 `layout.json`。不同步直接打包，APK 能装能编译，但地图追踪会拒绝启动。
+
+两种同步方式：
+
+| 方式 | 命令 | 前提 |
+|---|---|---|
+| CI 方式（推荐） | `tools/prepare-ci-pathing-assets.ps1 -RouteDir <路径>` | 能访问 NuGet 与 GitHub，不需要本地 BetterGI |
+| 本地方式 | `tools/sync-pathing-assets.ps1` | 需要本地 BetterGI 编译输出目录，路径见脚本默认值 |
+
+`RouteDir` 指向 [bettergi-scripts-list 的 release 分支](https://github.com/babalae/bettergi-scripts-list/tree/release/repo/pathing) 克隆后的 `repo/pathing`。脚本会校验 NuGet 包的 SHA-256，并只同步「地方特产」分类。
+
+### 容易踩的坑
+
+- **PowerShell 5.1**：脚本是带 BOM 的 UTF-8。仓库里的 `tools/*.ps1` 已统一加 BOM，**自己新增脚本时也要加**，否则 5.1 会按 ANSI 解析中文注释并报语法错；有 PowerShell 7（`pwsh`）就直接用 7。
+- **`prepare-ci-pathing-assets.ps1` 依赖压缩程序集**：5.1 下需要 `Add-Type -AssemblyName System.IO.Compression.FileSystem`（脚本已内置）。
+- **Gradle wrapper 的 `networkTimeout=10000`**（`gradle/wrapper/gradle-wrapper.properties`）只有 10 秒，慢网下载发行版会超时。卡在这里时改用本地 Gradle 发行版，或临时调大该值。
+- **`assembleRelease` 产物未签名**：`app-release-unsigned.apk` 不能直接安装。本地自用请用 `assembleDebug`（调试证书签名，可直接 `adb install -r`）；正式签名流程见 [构建与发布](docs/构建与发布.md)。
+- **两个变体共用输出路径**：`assembleDebug` 与 `assembleRelease` 的产物都在 `app/build/outputs/apk/{debug,release}/`，连续打两个变体时先复制走前一个。
+- **同步过资源的工作区不要再整目录重置**：会连同 198 MiB 资源一起删掉，需要重新同步。
+
 ## 详细说明
 
 以下截图介绍自动剧情连点，支持大部分分辨率下的原神、云原神。地图追踪的验证范围见上文。

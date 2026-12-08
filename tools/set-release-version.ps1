@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   将发布版本写入版本配置；版本变化时递增 Android versionCode。
 #>

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   为 GitHub Actions 准备未提交到 Git 的地图资源，再调用与本地相同的同步脚本。
 .PARAMETER RouteDir
@@ -12,6 +12,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 需要显式加载压缩程序集；PowerShell 7 已默认可用。
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $workDir = Join-Path $repoRoot "build/ci-pathing"
 New-Item -ItemType Directory -Force -Path $workDir | Out-Null
@@ -29,7 +31,9 @@ if ((Get-FileHash -LiteralPath $MapPackagePath -Algorithm SHA256).Hash.ToLowerIn
     throw "BetterGI 地图资源包 SHA-256 不匹配"
 }
 $packageDir = Join-Path $workDir "map-package"
-[IO.Compression.ZipFile]::ExtractToDirectory([IO.Path]::GetFullPath($MapPackagePath), $packageDir, $true)
+# 三参数 ExtractToDirectory(覆盖) 只在 .NET Core 存在；先清空目标目录再用两参数重载，5.1 和 7 都能跑。
+if (Test-Path $packageDir) { Remove-Item $packageDir -Recurse -Force }
+[IO.Compression.ZipFile]::ExtractToDirectory([IO.Path]::GetFullPath($MapPackagePath), $packageDir)
 
 # NuGet contentFiles 与 BetterGI 编译目录的 Assets 布局一致。
 $bgiBuildDir = Join-Path $packageDir "contentFiles/any/any"
