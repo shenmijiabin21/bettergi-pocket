@@ -167,10 +167,12 @@ class ShizukuTouchClient(
     private fun up(name: String): Boolean {
         val service = remote() ?: return false
         if (call(service) { it.up(name) }) return true
-        // 抬手失败必须再试一次；仍然失败说明 shell 端状态已经不可信，硬复位避免残留触点。
+        // 抬手失败必须再试一次；仍然失败说明这个触点在 shell 端已经不可信。
         Log.w(TAG, "抬手失败，重试 name=$name")
         if (call(service) { it.up(name) }) return true
-        ShizukuInputBackend.resetRemoteState()
+        // 只丢弃这一个触点：整条流硬复位会把仍在按住的摇杆一起清掉，App 侧却以为还按着。
+        call(service) { it.forget(name); true }
+        if (name == DRAG) lastDrag = null
         return false
     }
 

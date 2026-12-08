@@ -60,25 +60,36 @@ App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (
 | `flags` | `0` | 不带 `FLAG_IS_ACCESSIBILITY_EVENT` |
 | `downTime` | 整条流共用 DOWN 时刻，UP 后清零 | 系统按 downTime 归组 |
 | 指针顺序 | 每次注入都发全部触点，顺序固定 | 否则 `InputDispatcher` 判定指针不一致并丢弃 |
-| 抬手模式 | `WAIT_FOR_FINISH` | 保证返回时触点已离开，避免残留触点挡住后续 DOWN/MOVE |
-| 按下/移动模式 | `ASYNC` | 降低单次调用延迟 |
+| 抬手模式 | 只有整条流最后一个触点用 `WAIT_FOR_FINISH`，中间抬单指用 `ASYNC` | 保证返回时触点已离开，又不拖慢摇杆和视角 |
 | 大位移 `dragStep` | 拆成 2~5 段 MOVE，段间 8 ms | 一次跨越几十像素的单个 MOVE 可能被游戏忽略 |
 | 重复抬起未知触点 | 返回 `true` | 避免把无害的重复释放当成注入失败而硬复位 |
+| 抬手失败 | 重试一次，仍失败只 `forget` 该触点 | 整条流硬复位会连带清掉仍在按住的摇杆 |
+| 用户服务进程 | `daemon(false)` + 解绑 `remove=true` | 应用被杀时不残留 shell 进程 |
 
-## 五、用户侧步骤
+## 五、稳定性加固（防误点、防卡死）
+
+| 问题 | 处理 |
+|---|---|
+| 快跳每拍都点，注入又是阻塞的，点击会排队，剧情结束后补点进游戏 | `AutoSkipFeature` 快跳加 220 ms 冷却；`ShizukuAutomationController` 丢弃队列中同坐标点击、队列上限 2、入队超过 300 ms 直接放弃注入 |
+| 绑定后 shell 进程没起来，既不回调成功也不回调断开，界面永远停在「正在连接」 | 绑定后挂 5 秒看门狗，超时复位为「连接失败」并允许重试 |
+| 先开应用后启 Shizuku 不会自动连 | 注册 `addBinderReceivedListenerSticky`，binder 到达且已授权时自动绑定 |
+| 应用被杀后 shell 进程残留 | `daemon(false)`，解绑时 `remove=true` |
+| 抬手失败把整条流清空，App 侧却以为摇杆还按着 | shell 端新增 `forget(id)` 只丢单个触点；App 侧同步清掉视角触点记录 |
+
+## 六、用户侧步骤
 
 1. 安装 Shizuku，用无线调试（Android 11+）或 root 激活。
 2. 打开助手 → 悬浮球面板 → **Shizuku 输入** 行，点右侧「授权」完成授权。
 3. 状态显示「已连接 · …」即可使用；显示「未安装或未启动」时自动点击与地图追踪不可用。
 
-## 六、已知代价
+## 七、已知代价
 
 - 需要额外安装 Shizuku，每次开机要重新激活。
 - `ShizukuInputService` 必须 public + 无参构造（同时提供 `Context` 构造），AIDL Stub 要在同一个 APK 的 dex 里（已加 keep 规则）。
 - 反射 `InputManager` 属于隐藏 API；若被拦会自动退到 `Instrumentation`（同步注入，单次更慢）。
 - 通道不可用时功能直接停用（不点、不跑路线），这是刻意的：宁可不点，也不要乱点。
 
-## 七、与 Shizuku 版本的兼容性（已核对 v13.6.0）
+## 八、与 Shizuku 版本的兼容性（已核对 v13.6.0）
 
 - **依赖不用升级**：`dev.rikka.shizuku:api|provider|shared|aidl` 在 Maven Central 的最新版本仍是 **13.1.5**（共 12 个版本）。
   `v13.6.0` 是 **Shizuku 应用**的版本，API 协议版本是 `ShizukuApiConstants.SERVER_VERSION = 13`、`SERVER_PATCH_VERSION = 6`。
@@ -96,7 +107,7 @@ App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (
 - API 方法签名在 master 上与 13.1.5 完全一致：`pingBinder` / `isPreV11` / `checkSelfPermission` / `requestPermission(int)` /
   `addRequestPermissionResultListener` / `addBinderDeadListener` / `bindUserService` / `unbindUserService`。
 
-## 八、验证清单
+## 九、验证清单
 
 - [ ] 单点：注入 DOWN → 若干 MOVE → UP，开发者选项「显示点按操作反馈」能看到落点。
 - [ ] 多点：摇杆按住 + 视角拖动 + 点按同时存在 2 秒，三个触点都在。

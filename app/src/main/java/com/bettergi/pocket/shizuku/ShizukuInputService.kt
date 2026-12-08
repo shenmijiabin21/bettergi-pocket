@@ -66,6 +66,12 @@ class ShizukuInputService() : IShizukuInput.Stub() {
         downTime = 0L
     }
 
+    @Synchronized
+    override fun forget(id: String) {
+        stream.forget(id)
+        if (stream.isEmpty) downTime = 0L
+    }
+
     private fun send(frame: PointerFrame?): Boolean {
         val target = frame ?: return false
         val now = SystemClock.uptimeMillis()
@@ -103,8 +109,9 @@ class ShizukuInputService() : IShizukuInput.Stub() {
             0, // flags：不带 FLAG_IS_ACCESSIBILITY_EVENT
         )
 
-        // 抬手用同步模式，保证返回时触点确实已经离开，避免残留触点挡住后续 DOWN/MOVE。
-        val mode = if (target.kind == PointerEventKind.UP || target.kind == PointerEventKind.POINTER_UP) {
+        // 只有整条流最后一个触点抬起才同步等待：保证返回时触点确实已经离开，
+        // 避免残留触点挡住后续 DOWN/MOVE。中间抬起单指用 ASYNC，不拖慢摇杆和视角。
+        val mode = if (target.endsStream) {
             InputInjector.MODE_WAIT_FOR_FINISH
         } else {
             InputInjector.MODE_ASYNC

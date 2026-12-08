@@ -30,4 +30,10 @@ interface IShizukuInput {
 
     /** Drop the internal state without injecting; used for a hard reset after an injection failure. */
     void reset();
+
+    /**
+     * Drop a single named pointer from the internal state without injecting.
+     * Used when lifting that pointer failed, so the other held pointers keep working.
+     */
+    void forget(String id);
 }

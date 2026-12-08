@@ -71,6 +71,9 @@ class PointerStream {
         fingers.clear()
     }
 
+    /** 丢弃单个触点，不产生事件。触点不存在时返回 false。 */
+    fun forget(name: String): Boolean = fingers.remove(name) != null
+
     private fun frame(kind: PointerEventKind, actionIndex: Int): PointerFrame {
         val list = fingers.values.toList()
         return PointerFrame(

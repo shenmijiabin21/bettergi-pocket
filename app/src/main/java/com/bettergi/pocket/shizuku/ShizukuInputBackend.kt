@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.ServiceConnection
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
@@ -46,11 +47,27 @@ object ShizukuInputBackend {
     private const val REQUEST_CODE = 0x5A17
     private const val FOREGROUND_CACHE_MS = 1000L
 
+    /** 绑定后迟迟连不上就判失败，让界面回到可重试状态，而不是永远停在「正在连接」。 */
+    private const val BIND_TIMEOUT_MS = 5000L
+
     private val lock = Any()
     private val listeners = CopyOnWriteArraySet<(State) -> Unit>()
     private val refreshing = AtomicBoolean(false)
     private val refreshExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "ShizukuForeground").apply { isDaemon = true }
+    }
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val bindWatchdog = Runnable {
+        synchronized(lock) {
+            if (service == null && binding) {
+                Log.w(TAG, "绑定超时，Shizuku 输入服务没有连上")
+                binding = false
+                failed = true
+                boundArgs = null
+                notifyState()
+            }
+        }
     }
 
     @Volatile
@@ -81,6 +98,9 @@ object ShizukuInputBackend {
     @Volatile
     private var boundArgs: Shizuku.UserServiceArgs? = null
 
+    @Volatile
+    private var bindStartedAtMs = 0L
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val remote = binder?.let(IShizukuInput.Stub::asInterface)
@@ -88,12 +108,14 @@ object ShizukuInputBackend {
                 Log.w(TAG, "输入服务返回空 Binder")
                 failed = true
                 binding = false
+                mainHandler.removeCallbacks(bindWatchdog)
                 notifyState()
                 return
             }
             service = remote
             failed = false
             binding = false
+            mainHandler.removeCallbacks(bindWatchdog)
             cachedDescription = runCatching { remote.describe() }.getOrNull()
             Log.i(TAG, "Shizuku 输入服务已连接：$cachedDescription")
             notifyState()
@@ -104,9 +126,18 @@ object ShizukuInputBackend {
             service = null
             cachedDescription = null
             binding = false
+            mainHandler.removeCallbacks(bindWatchdog)
             resetForegroundCache()
             notifyState()
         }
+    }
+
+    /** Shizuku 启动（或重启）后自动重连：已授权就直接绑定，不用等用户手点。 */
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        failed = false
+        notifyState()
+        val ctx = appContext
+        if (ctx != null && hasPermission()) bind(ctx)
     }
 
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
@@ -123,6 +154,7 @@ object ShizukuInputBackend {
         service = null
         cachedDescription = null
         binding = false
+        mainHandler.removeCallbacks(bindWatchdog)
         resetForegroundCache()
         notifyState()
     }
@@ -135,6 +167,7 @@ object ShizukuInputBackend {
         runCatching {
             Shizuku.addRequestPermissionResultListener(permissionListener)
             Shizuku.addBinderDeadListener(binderDeadListener)
+            Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
         }.onFailure { Log.w(TAG, "注册 Shizuku 监听失败", it) }
     }
 
@@ -234,14 +267,19 @@ object ShizukuInputBackend {
             return false
         }
         synchronized(lock) {
-            if (binding) return true
             if (service != null) return true
+            // 上一次绑定没连上（进程被回收、Shizuku 重启）时允许重新绑定，否则会永远停在「正在连接」。
+            val elapsed = SystemClock.elapsedRealtime() - bindStartedAtMs
+            if (binding && elapsed < BIND_TIMEOUT_MS) return true
             binding = true
+            failed = false
+            bindStartedAtMs = SystemClock.elapsedRealtime()
         }
         notifyState()
+        // daemon(false)：所有连接断开后 shell 进程自行退出，避免应用被杀时残留进程。
         val args = Shizuku.UserServiceArgs(
             ComponentName(ctx.packageName, ShizukuInputService::class.java.name),
-        ).daemon(true).tag("bettergi-input")
+        ).daemon(false).tag("bettergi-input")
         boundArgs = args
         // bindUserService 返回 void：只有抛异常才算绑定失败，是否连上由 ServiceConnection 回调给出。
         val accepted = runCatching { Shizuku.bindUserService(args, connection) }
@@ -252,11 +290,15 @@ object ShizukuInputBackend {
             failed = true
             boundArgs = null
             notifyState()
+            return false
         }
-        return accepted
+        mainHandler.removeCallbacks(bindWatchdog)
+        mainHandler.postDelayed(bindWatchdog, BIND_TIMEOUT_MS)
+        return true
     }
 
     fun unbind() {
+        mainHandler.removeCallbacks(bindWatchdog)
         val args = boundArgs
         if (args != null) {
             runCatching { Shizuku.unbindUserService(args, connection, true) }

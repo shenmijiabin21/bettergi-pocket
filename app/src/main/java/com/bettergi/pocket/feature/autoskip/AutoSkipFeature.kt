@@ -23,6 +23,9 @@ class AutoSkipFeature(
     @Volatile
     private var nextOptionClickAtMs: Long = 0L
 
+    @Volatile
+    private var nextSkipClickAtMs: Long = 0L
+
     override fun isEnabled(settings: TriggerSettings): Boolean =
         settings.screenShareEnabled && settings.autoSkipEnabled
 
@@ -31,9 +34,13 @@ class AutoSkipFeature(
         if (!isDialogueScene(content, assets)) return
         events?.onTalkHistoryMatched()
 
-        if (settings.quickSkipDialogueEnabled) {
+        val now = System.currentTimeMillis()
+        if (settings.quickSkipDialogueEnabled && now >= nextSkipClickAtMs) {
+            // 推进对话不需要 10Hz：注入是阻塞的（按住再抬手），每拍都点会把点击排进队列，
+            // 剧情结束后才补点进游戏。冷却把稳态点击压到每秒 4~5 次。
             val (skipX, skipY) = screenBottomCenter(tick.screenWidth, tick.screenHeight)
             actions.emit(ClickAction(skipX, skipY))
+            nextSkipClickAtMs = now + SKIP_CLICK_COOLDOWN_MS
         }
 
         val chatIcon = assets.get(TASK_NAME, "ChatIcon", content.captureRectArea)
@@ -42,7 +49,6 @@ class AutoSkipFeature(
         val (topX, topY) = top.centerOnNativeCapture()
         events?.onChatIconsRecognized(hits.size, topX, topY)
 
-        val now = System.currentTimeMillis()
         if (now < nextOptionClickAtMs) return
 
         Log.i(TAG, "click top chat icon at $topX,$topY score=${top.matchScore} count=${hits.size}")
@@ -55,6 +61,7 @@ class AutoSkipFeature(
         const val TASK_NAME = "AutoSkip"
         private const val TAG = "BetterGI.AutoSkip"
         private const val OPTION_CLICK_COOLDOWN_MS = 400L
+        private const val SKIP_CLICK_COOLDOWN_MS = 220L
 
         fun selectTopChatIcon(hits: List<Region>): Region? = hits.minByOrNull { it.y }
     }
