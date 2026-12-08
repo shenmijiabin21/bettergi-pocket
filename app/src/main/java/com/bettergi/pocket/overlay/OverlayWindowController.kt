@@ -156,6 +156,12 @@ class OverlayWindowController(
     private val logLines = ArrayDeque<LogLine>(MAX_LOG_LINES)
     private var logWindowVisible = false
     private var passthroughDepth = 0
+
+    /** 是否有可触摸的悬浮窗（面板或日志条）。路线线程据此决定要不要做穿透，避免无谓的主线程往返。 */
+    @Volatile
+    private var touchableWindows = false
+
+    fun hasTouchableWindows(): Boolean = touchableWindows
     private var talkingUntilMs: Long = 0L
     private val logTimeFormat = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
     private val clearTalkingRunnable = Runnable { refreshStatus() }
@@ -291,6 +297,7 @@ class OverlayWindowController(
             if (expanded && (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)) clampToScreen(lp)
         }
         windowManager.addView(root, lp)
+        touchableWindows = true
         val mode = prefs.getInt(KEY_STATUS_MODE, if (prefs.getBoolean(KEY_LOG_VISIBLE, false)) 2 else 0)
         logExpanded = mode == 2; setLogWindowVisible(mode != 0, persist = false)
         settingsRepository.addListener(settingsListener); startScreenWatch()
@@ -447,6 +454,7 @@ class OverlayWindowController(
         pathingRow = null
         pathingStatus = null
         pathingStart = null
+        touchableWindows = false
     }
 
     private fun collapseOnOutsideTouch() {
@@ -944,6 +952,7 @@ class OverlayWindowController(
         try {
             windowManager.addView(body, bodyParams)
             windowManager.addView(handle, handleParams)
+            touchableWindows = true
             handle.post { applyLogMode() }
         } catch (_: Throwable) {
             hideLogWindow()
@@ -966,6 +975,7 @@ class OverlayWindowController(
         logTitle = null
         logText = null
         logScroll = null
+        touchableWindows = rootView != null
     }
 
     private fun overlayParams(

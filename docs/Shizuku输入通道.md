@@ -76,20 +76,32 @@ App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (
 | 应用被杀后 shell 进程残留 | `daemon(false)`，解绑时 `remove=true` |
 | 抬手失败把整条流清空，App 侧却以为摇杆还按着 | shell 端新增 `forget(id)` 只丢单个触点；App 侧同步清掉视角触点记录 |
 
-## 六、用户侧步骤
+## 六、性能与延迟
+
+| 问题 | 处理 |
+|---|---|
+| shell 端前台判定每次扫 6 小时事件、兜底还要 fork `dumpsys` | `ForegroundReader` 结果缓存 400ms，回溯窗口降到 15 分钟，`dumpsys` 结果缓存 1s；`MOVE_TO_FOREGROUND` 按 API 29 分支换成 `ACTIVITY_RESUMED` |
+| `state` 在界面线程做同步 binder 调用（pingBinder + checkSelfPermission） | 改为缓存标志（500ms TTL），并由 binder received/dead 与授权结果事件即时刷新 |
+| 每拍都取帧 + 整帧缩放，固定 10Hz | `TriggerEngine` 节拍自适应：无需取帧 250ms、开快跳 150ms、只开自动对话 200ms |
+| 每次手势都跳主线程做悬浮窗穿透 | `OverlayWindowController.hasTouchableWindows()`，没有可触摸悬浮窗时直接注入，不再往返主线程 |
+
+> 仍然存在、但改动面较大的两项：识别按 ROI 局部缩放（现在是整帧 resize 到 1920 宽）、
+> 以及把路线线程的注入调用从「每步一次 binder」合并成批量指令。
+
+## 七、用户侧步骤
 
 1. 安装 Shizuku，用无线调试（Android 11+）或 root 激活。
 2. 打开助手 → 悬浮球面板 → **Shizuku 输入** 行，点右侧「授权」完成授权。
 3. 状态显示「已连接 · …」即可使用；显示「未安装或未启动」时自动点击与地图追踪不可用。
 
-## 七、已知代价
+## 八、已知代价
 
 - 需要额外安装 Shizuku，每次开机要重新激活。
 - `ShizukuInputService` 必须 public + 无参构造（同时提供 `Context` 构造），AIDL Stub 要在同一个 APK 的 dex 里（已加 keep 规则）。
 - 反射 `InputManager` 属于隐藏 API；若被拦会自动退到 `Instrumentation`（同步注入，单次更慢）。
 - 通道不可用时功能直接停用（不点、不跑路线），这是刻意的：宁可不点，也不要乱点。
 
-## 八、与 Shizuku 版本的兼容性（已核对 v13.6.0）
+## 九、与 Shizuku 版本的兼容性（已核对 v13.6.0）
 
 - **依赖不用升级**：`dev.rikka.shizuku:api|provider|shared|aidl` 在 Maven Central 的最新版本仍是 **13.1.5**（共 12 个版本）。
   `v13.6.0` 是 **Shizuku 应用**的版本，API 协议版本是 `ShizukuApiConstants.SERVER_VERSION = 13`、`SERVER_PATCH_VERSION = 6`。
@@ -107,7 +119,7 @@ App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (
 - API 方法签名在 master 上与 13.1.5 完全一致：`pingBinder` / `isPreV11` / `checkSelfPermission` / `requestPermission(int)` /
   `addRequestPermissionResultListener` / `addBinderDeadListener` / `bindUserService` / `unbindUserService`。
 
-## 九、验证清单
+## 十、验证清单
 
 - [ ] 单点：注入 DOWN → 若干 MOVE → UP，开发者选项「显示点按操作反馈」能看到落点。
 - [ ] 多点：摇杆按住 + 视角拖动 + 点按同时存在 2 秒，三个触点都在。

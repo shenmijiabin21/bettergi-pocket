@@ -3,6 +3,7 @@ package com.bettergi.pocket.shizuku
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
@@ -141,10 +142,79 @@ class ShizukuInputService() : IShizukuInput.Stub() {
 /**
  * 前台应用判定。shell UID 自带 `PACKAGE_USAGE_STATS`，所以不需要在应用里再申请任何权限；
  * 拿不到 Context 或使用记录时退到 `dumpsys activity activities`。
+ *
+ * 结果在 shell 端缓存：路线运行时每 500ms 判一次停止条件，不能每次都扫事件或 fork 进程。
  */
 private object ForegroundReader {
 
-    private const val LOOKBACK_MS = 6 * 60 * 60 * 1000L
+    /** 只需要最近一次前台切换，回溯窗口不用大。 */
+    private const val LOOKBACK_MS = 15 * 60 * 1000L
+    private const val CACHE_MS = 400L
+    private const val DUMPSYS_CACHE_MS = 1000L
+
+    @Volatile
+    private var cached: String = ""
+
+    @Volatile
+    private var cachedAtMs = 0L
+
+    @Volatile
+    private var dumpsysCached: String? = null
+
+    @Volatile
+    private var dumpsysAtMs = 0L
+
+    fun read(context: Context?): String {
+        val now = SystemClock.uptimeMillis()
+        if (now - cachedAtMs < CACHE_MS) return cached
+        val value = fromUsageStats(context) ?: fromDumpsys(now) ?: ""
+        cached = value
+        cachedAtMs = now
+        return value
+    }
+
+    private fun fromUsageStats(context: Context?): String? {
+        val ctx = context ?: return null
+        val manager = ctx.getSystemService(UsageStatsManager::class.java) ?: return null
+        val end = System.currentTimeMillis()
+        val events = manager.queryEvents(end - LOOKBACK_MS, end) ?: return null
+        // MOVE_TO_FOREGROUND 在 API 29 起改名成 ACTIVITY_RESUMED（值相同），按版本选常量避免 deprecated 警告。
+        val resumedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            UsageEvents.Event.ACTIVITY_RESUMED
+        } else {
+            @Suppress("DEPRECATION")
+            UsageEvents.Event.MOVE_TO_FOREGROUND
+        }
+        val event = UsageEvents.Event()
+        var last: String? = null
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.eventType != resumedType) continue
+            val pkg = event.packageName ?: continue
+            if (pkg == ctx.packageName || pkg in TRANSIENT_PACKAGES) continue
+            last = pkg
+        }
+        return last
+    }
+
+    private fun fromDumpsys(now: Long): String? {
+        dumpsysCached?.let { if (now - dumpsysAtMs < DUMPSYS_CACHE_MS) return it }
+        val pkg = try {
+            val process = Runtime.getRuntime().exec(arrayOf("dumpsys", "activity", "activities"))
+            val text = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor()
+            val line = text.lineSequence()
+                .firstOrNull { it.contains("mResumedActivity") || it.contains("topResumedActivity") }
+            val component = line?.substringAfter(" u0 ", "")?.trim()?.substringBefore(' ')
+            component?.substringBefore('/')?.takeIf { it.contains('.') }
+        } catch (t: Throwable) {
+            Log.w("BetterGI.Shizuku", "dumpsys 读取前台应用失败", t)
+            null
+        }
+        dumpsysCached = pkg
+        dumpsysAtMs = now
+        return pkg
+    }
 
     private val TRANSIENT_PACKAGES = setOf(
         "android",
@@ -153,40 +223,4 @@ private object ForegroundReader {
         "com.android.permissioncontroller",
         "com.google.android.permissioncontroller",
     )
-
-    fun read(context: Context?): String {
-        fromUsageStats(context)?.let { return it }
-        fromDumpsys()?.let { return it }
-        return ""
-    }
-
-    private fun fromUsageStats(context: Context?): String? {
-        val ctx = context ?: return null
-        val manager = ctx.getSystemService(UsageStatsManager::class.java) ?: return null
-        val end = System.currentTimeMillis()
-        val events = manager.queryEvents(end - LOOKBACK_MS, end) ?: return null
-        val event = UsageEvents.Event()
-        var last: String? = null
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            if (event.eventType != UsageEvents.Event.MOVE_TO_FOREGROUND) continue
-            val pkg = event.packageName ?: continue
-            if (pkg == ctx.packageName || pkg in TRANSIENT_PACKAGES) continue
-            last = pkg
-        }
-        return last
-    }
-
-    private fun fromDumpsys(): String? = try {
-        val process = Runtime.getRuntime().exec(arrayOf("dumpsys", "activity", "activities"))
-        val text = process.inputStream.bufferedReader().use { it.readText() }
-        process.waitFor()
-        val line = text.lineSequence()
-            .firstOrNull { it.contains("mResumedActivity") || it.contains("topResumedActivity") }
-        val component = line?.substringAfter(" u0 ", "")?.trim()?.substringBefore(' ')
-        component?.substringBefore('/')?.takeIf { it.contains('.') }
-    } catch (t: Throwable) {
-        Log.w("BetterGI.Shizuku", "dumpsys 读取前台应用失败", t)
-        null
-    }
 }

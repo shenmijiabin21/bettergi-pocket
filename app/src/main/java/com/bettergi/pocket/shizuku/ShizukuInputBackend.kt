@@ -50,6 +50,9 @@ object ShizukuInputBackend {
     /** 绑定后迟迟连不上就判失败，让界面回到可重试状态，而不是永远停在「正在连接」。 */
     private const val BIND_TIMEOUT_MS = 5000L
 
+    /** binder 存活与授权状态的缓存时长：界面刷新频繁，不该每次都跨进程。 */
+    private const val FLAGS_TTL_MS = 500L
+
     private val lock = Any()
     private val listeners = CopyOnWriteArraySet<(State) -> Unit>()
     private val refreshing = AtomicBoolean(false)
@@ -101,6 +104,15 @@ object ShizukuInputBackend {
     @Volatile
     private var bindStartedAtMs = 0L
 
+    @Volatile
+    private var binderAliveCached = false
+
+    @Volatile
+    private var permissionGrantedCached = false
+
+    @Volatile
+    private var flagsAtMs = 0L
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val remote = binder?.let(IShizukuInput.Stub::asInterface)
@@ -134,13 +146,16 @@ object ShizukuInputBackend {
 
     /** Shizuku 启动（或重启）后自动重连：已授权就直接绑定，不用等用户手点。 */
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        refreshFlags()
         failed = false
         notifyState()
         val ctx = appContext
-        if (ctx != null && hasPermission()) bind(ctx)
+        if (ctx != null && permissionGrantedCached) bind(ctx)
     }
 
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        permissionGrantedCached = grantResult == PackageManager.PERMISSION_GRANTED
+        flagsAtMs = SystemClock.elapsedRealtime()
         if (grantResult == PackageManager.PERMISSION_GRANTED) {
             appContext?.let(::bind)
         } else {
@@ -154,6 +169,9 @@ object ShizukuInputBackend {
         service = null
         cachedDescription = null
         binding = false
+        binderAliveCached = false
+        permissionGrantedCached = false
+        flagsAtMs = SystemClock.elapsedRealtime()
         mainHandler.removeCallbacks(bindWatchdog)
         resetForegroundCache()
         notifyState()
@@ -164,6 +182,7 @@ object ShizukuInputBackend {
         appContext = context.applicationContext
         if (attached) return
         attached = true
+        refreshFlags()
         runCatching {
             Shizuku.addRequestPermissionResultListener(permissionListener)
             Shizuku.addBinderDeadListener(binderDeadListener)
@@ -171,14 +190,31 @@ object ShizukuInputBackend {
         }.onFailure { Log.w(TAG, "注册 Shizuku 监听失败", it) }
     }
 
-    /** Shizuku Binder 是否存活（装了并且服务在跑）。 */
-    fun binderAlive(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+    /** Shizuku Binder 是否存活（装了并且服务在跑）。读缓存，避免在界面线程上做同步 binder 调用。 */
+    fun binderAlive(): Boolean {
+        refreshFlagsIfStale()
+        return binderAliveCached
+    }
 
-    fun hasPermission(): Boolean = runCatching {
-        binderAlive() &&
-            !Shizuku.isPreV11() &&
-            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-    }.getOrDefault(false)
+    fun hasPermission(): Boolean {
+        refreshFlagsIfStale()
+        return permissionGrantedCached
+    }
+
+    private fun refreshFlagsIfStale() {
+        if (SystemClock.elapsedRealtime() - flagsAtMs < FLAGS_TTL_MS) return
+        refreshFlags()
+    }
+
+    private fun refreshFlags() {
+        val alive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        val granted = alive && runCatching {
+            !Shizuku.isPreV11() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        binderAliveCached = alive
+        permissionGrantedCached = granted
+        flagsAtMs = SystemClock.elapsedRealtime()
+    }
 
     /** 注入通道是否立即可用。它是唯一通道，不可用时调用方必须停止动作。 */
     fun isReady(): Boolean = service != null

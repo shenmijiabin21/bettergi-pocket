@@ -23,40 +23,59 @@ class PassthroughTouchClient(
     private var lastDragY = 0
     private val armedButtons = HashSet<String>()
 
-    override fun padHold(x: Int, y: Int): Boolean = onMain {
-        val armed = overlay.prepareAreaPassthrough(x, y, x, y)
-        val ok = delegate.padHold(x, y)
-        if (armed) {
-            if (ok) holdArmed = true else overlay.restoreClickPassthrough()
+    override fun padHold(x: Int, y: Int): Boolean {
+        if (!overlay.hasTouchableWindows()) return delegate.padHold(x, y)
+        return onMain {
+            val armed = overlay.prepareAreaPassthrough(x, y, x, y)
+            val ok = delegate.padHold(x, y)
+            if (armed) {
+                if (ok) holdArmed = true else overlay.restoreClickPassthrough()
+            }
+            ok
         }
-        ok
     }
 
-    override fun padRelease(): Boolean = onMain {
-        val ok = delegate.padRelease()
-        if (holdArmed) {
-            holdArmed = false
-            overlay.restoreClickPassthrough()
+    override fun padRelease(): Boolean {
+        if (!overlay.hasTouchableWindows()) {
+            clearArmedAsync()
+            return delegate.padRelease()
         }
-        ok
+        return onMain {
+            val ok = delegate.padRelease()
+            if (holdArmed) {
+                holdArmed = false
+                overlay.restoreClickPassthrough()
+            }
+            ok
+        }
     }
 
-    override fun buttonDown(id: String, x: Int, y: Int): Boolean = onMain {
-        val armed = overlay.prepareAreaPassthrough(x, y, x, y)
-        val ok = delegate.buttonDown(id, x, y)
-        if (armed) {
-            if (ok) armedButtons += id else overlay.restoreClickPassthrough()
+    override fun buttonDown(id: String, x: Int, y: Int): Boolean {
+        if (!overlay.hasTouchableWindows()) return delegate.buttonDown(id, x, y)
+        return onMain {
+            val armed = overlay.prepareAreaPassthrough(x, y, x, y)
+            val ok = delegate.buttonDown(id, x, y)
+            if (armed) {
+                if (ok) armedButtons += id else overlay.restoreClickPassthrough()
+            }
+            ok
         }
-        ok
     }
 
-    override fun buttonUp(id: String): Boolean = onMain {
-        val ok = delegate.buttonUp(id)
-        if (armedButtons.remove(id)) overlay.restoreClickPassthrough()
-        ok
+    override fun buttonUp(id: String): Boolean {
+        if (!overlay.hasTouchableWindows()) {
+            clearArmedAsync()
+            return delegate.buttonUp(id)
+        }
+        return onMain {
+            val ok = delegate.buttonUp(id)
+            if (armedButtons.remove(id)) overlay.restoreClickPassthrough()
+            ok
+        }
     }
 
     override fun tap(x: Int, y: Int, durationMs: Long): Boolean {
+        if (!overlay.hasTouchableWindows()) return delegate.tap(x, y, durationMs)
         var armed = false
         if (!onMain { armed = overlay.prepareAreaPassthrough(x, y, x, y); true }) return false
         // WindowManager 的输入窗口更新异步生效；路线线程等待两帧，避免 DOWN 仍落到旧悬浮窗。
@@ -77,6 +96,7 @@ class PassthroughTouchClient(
     }
 
     override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean {
+        if (!overlay.hasTouchableWindows()) return delegate.swipe(x1, y1, x2, y2, durationMs)
         var armed = false
         if (!onMain { armed = overlay.prepareAreaPassthrough(x1, y1, x2, y2); true }) return false
         val ok = delegate.swipe(x1, y1, x2, y2, durationMs)
@@ -84,18 +104,24 @@ class PassthroughTouchClient(
         return ok
     }
 
-    override fun dragBegin(x: Int, y: Int): Boolean = onMain {
+    override fun dragBegin(x: Int, y: Int): Boolean {
         lastDragX = x
         lastDragY = y
-        val armed = overlay.prepareAreaPassthrough(x, y, x, y)
-        val ok = delegate.dragBegin(x, y)
-        if (armed) {
-            if (ok) dragArmed = true else overlay.restoreClickPassthrough()
+        if (!overlay.hasTouchableWindows()) return delegate.dragBegin(x, y)
+        return onMain {
+            val armed = overlay.prepareAreaPassthrough(x, y, x, y)
+            val ok = delegate.dragBegin(x, y)
+            if (armed) {
+                if (ok) dragArmed = true else overlay.restoreClickPassthrough()
+            }
+            ok
         }
-        ok
     }
 
     override fun pinch(centerX: Int, centerY: Int, startSpan: Int, endSpan: Int, durationMs: Long): Boolean {
+        if (!overlay.hasTouchableWindows()) {
+            return delegate.pinch(centerX, centerY, startSpan, endSpan, durationMs)
+        }
         val radius = (maxOf(startSpan, endSpan) + 1) / 2
         var armed = false
         if (!onMain {
@@ -108,36 +134,57 @@ class PassthroughTouchClient(
         return ok
     }
 
-    override fun dragStep(x: Int, y: Int, durationMs: Long): Boolean = onMain {
-        if (!dragArmed && overlay.prepareAreaPassthrough(lastDragX, lastDragY, x, y)) {
-            dragArmed = true
-        }
+    override fun dragStep(x: Int, y: Int, durationMs: Long): Boolean {
+        val fromX = lastDragX
+        val fromY = lastDragY
         lastDragX = x
         lastDragY = y
-        val ok = delegate.dragStep(x, y, durationMs)
-        if (!ok && dragArmed) {
-            dragArmed = false
-            overlay.restoreClickPassthrough()
+        if (!overlay.hasTouchableWindows()) return delegate.dragStep(x, y, durationMs)
+        return onMain {
+            if (!dragArmed && overlay.prepareAreaPassthrough(fromX, fromY, x, y)) {
+                dragArmed = true
+            }
+            val ok = delegate.dragStep(x, y, durationMs)
+            if (!ok && dragArmed) {
+                dragArmed = false
+                overlay.restoreClickPassthrough()
+            }
+            ok
         }
-        ok
     }
 
-    override fun dragEnd(): Boolean = onMain {
-        val ok = delegate.dragEnd()
-        if (dragArmed) {
-            dragArmed = false
-            scheduleRestore(RESTORE_DELAY_MS)
+    override fun dragEnd(): Boolean {
+        if (!overlay.hasTouchableWindows()) {
+            clearArmedAsync()
+            return delegate.dragEnd()
         }
-        ok
+        return onMain {
+            val ok = delegate.dragEnd()
+            if (dragArmed) {
+                dragArmed = false
+                scheduleRestore(RESTORE_DELAY_MS)
+            }
+            ok
+        }
     }
 
-    override fun releaseAll(): Boolean = onMain {
-        val ok = delegate.releaseAll()
-        restoreHolds()
-        ok
+    override fun releaseAll(): Boolean {
+        if (!overlay.hasTouchableWindows()) {
+            clearArmedAsync()
+            return delegate.releaseAll()
+        }
+        return onMain {
+            val ok = delegate.releaseAll()
+            restoreHolds()
+            ok
+        }
     }
 
     override fun releaseAllAndWait(timeoutMs: Long): Boolean {
+        if (!overlay.hasTouchableWindows()) {
+            clearArmedAsync()
+            return delegate.releaseAllAndWait(timeoutMs)
+        }
         if (Looper.myLooper() == main.looper) {
             releaseAll()
             return false
@@ -165,6 +212,26 @@ class PassthroughTouchClient(
             armed++
         }
         repeat(armed) { overlay.restoreClickPassthrough() }
+    }
+
+    /**
+     * 没有可触摸悬浮窗时的清理：穿透深度必须归零，否则窗口隐藏前留下的深度会让它恢复后仍然不可触摸。
+     * 恢复只能在主线程做，所以 post 回去。
+     */
+    private fun clearArmedAsync() {
+        var armed = armedButtons.size
+        armedButtons.clear()
+        if (holdArmed) {
+            holdArmed = false
+            armed++
+        }
+        if (dragArmed) {
+            dragArmed = false
+            armed++
+        }
+        if (armed > 0) {
+            main.post { repeat(armed) { overlay.restoreClickPassthrough() } }
+        }
     }
 
     /** 恢复穿透只能在主线程执行，所以这里统一 post，调用线程不限。 */

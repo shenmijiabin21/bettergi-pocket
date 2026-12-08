@@ -9,6 +9,7 @@ import com.bettergi.pocket.input.AutomationAction
 import com.bettergi.pocket.input.AutomationController
 import com.bettergi.pocket.pathing.TaskGate
 import com.bettergi.pocket.recognition.CaptureContent
+import com.bettergi.pocket.settings.TriggerSettings
 import com.bettergi.pocket.settings.TriggerSettingsRepository
 
 class TriggerEngine(
@@ -99,8 +100,18 @@ class TriggerEngine(
                 Log.e(TAG, "recognize frame failed", e)
             }
 
-            handler.postDelayed(this, TICK_INTERVAL_MS)
+            handler.postDelayed(this, tickInterval(settings, enabled))
         }
+    }
+
+    /**
+     * 节拍按实际需要取：每拍都要取帧 + 整帧缩放，10Hz 在只开自动对话时是浪费。
+     * 快跳开启时注入本身有 220ms 冷却，150ms 一拍足够；不需要取帧的任务可以更慢。
+     */
+    private fun tickInterval(settings: TriggerSettings, enabled: List<TriggerFeature>): Long = when {
+        enabled.none { it.needsFrame(settings) } -> IDLE_TICK_MS
+        settings.quickSkipDialogueEnabled -> QUICK_SKIP_TICK_MS
+        else -> DIALOGUE_TICK_MS
     }
 
     private class BufferedActionEmitter : ActionEmitter {
@@ -120,5 +131,14 @@ class TriggerEngine(
         const val TAG = "BetterGI.Engine"
         const val TICK_INTERVAL_MS = 100L
         const val WAIT_CAPTURE_MS = 300L
+
+        /** 没有任何任务需要取帧时的空转节拍。 */
+        const val IDLE_TICK_MS = 250L
+
+        /** 只开自动对话且开了快跳：注入有 220ms 冷却，150ms 一拍足够。 */
+        const val QUICK_SKIP_TICK_MS = 150L
+
+        /** 只开自动对话、没开快跳：只需要识别选项，200ms 一拍足够。 */
+        const val DIALOGUE_TICK_MS = 200L
     }
 }
