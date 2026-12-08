@@ -4,6 +4,7 @@ import com.bettergi.pocket.capture.Frame
 import com.bettergi.pocket.recognition.area.GameCaptureRegion
 import com.bettergi.pocket.recognition.area.ImageRegion
 import com.bettergi.pocket.recognition.area.Region
+import com.bettergi.pocket.recognition.area.RoiLocalRegion
 import com.bettergi.pocket.recognition.ocr.IOcrService
 import com.bettergi.pocket.recognition.ocr.OcrFactory
 import com.bettergi.pocket.recognition.opencv.MatOps
@@ -12,7 +13,8 @@ import org.opencv.core.Mat
 
 /**
  * 一帧捕获结果，对应 BetterGI 的 CaptureContent。
- * [captureRectArea] 是缩到不超过 1080P 宽后的识别区域。
+ * [captureRectArea] 是缩到不超过 1080P 宽后的识别区域：宽于 1920 时用 [RoiLocalRegion]，
+ * 坐标空间与整帧缩放一致，但只对实际要匹配的 ROI 做局部缩放。
  */
 class CaptureContent(
     val nativeRegion: GameCaptureRegion,
@@ -43,7 +45,11 @@ class CaptureContent(
                 throw IllegalStateException("OpenCV is not loaded")
             }
             val native = GameCaptureRegion(bgr, 0, 0, ocrService = ocrService)
-            val recognition = native.deriveTo1080P()
+            val recognition = if (native.width > 1920) {
+                RoiLocalRegion(native, ocrService)
+            } else {
+                native
+            }
             return CaptureContent(
                 nativeRegion = native,
                 captureRectArea = recognition,

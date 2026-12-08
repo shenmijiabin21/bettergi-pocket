@@ -1,8 +1,8 @@
 package com.bettergi.pocket.recognition.area
 
-import android.util.Log
 import com.bettergi.pocket.recognition.ColorConversion
 import com.bettergi.pocket.recognition.IntRect
+import com.bettergi.pocket.recognition.IntSize
 import com.bettergi.pocket.recognition.OcrText
 import com.bettergi.pocket.recognition.RecognitionObject
 import com.bettergi.pocket.recognition.RecognitionTypes
@@ -10,10 +10,19 @@ import com.bettergi.pocket.recognition.ocr.IOcrService
 import com.bettergi.pocket.recognition.ocr.OcrFactory
 import com.bettergi.pocket.recognition.opencv.MatchTemplateHelper
 import com.bettergi.pocket.recognition.opencv.MatOps
+import org.opencv.core.Core
+import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import kotlin.math.round
+
+/** 一块需要释放的图像；[owned] 为 false 时只是视图，调用方不能释放。 */
+class OwnedMat(val mat: Mat, val owned: Boolean) {
+    fun releaseIfOwned() {
+        if (owned) mat.release()
+    }
+}
 
 open class ImageRegion(
     srcMat: Mat,
@@ -27,17 +36,18 @@ open class ImageRegion(
     var srcMat: Mat = srcMat
         private set
 
-    private var cacheGreyMat: Mat? = null
     private var released: Boolean = false
 
-    val cacheGreyMatSafe: Mat
-        get() {
-            val cached = cacheGreyMat
-            if (cached != null) return cached
-            val gray = MatOps.bgrToGray(srcMat)
-            cacheGreyMat = gray
-            return gray
-        }
+    /**
+     * 搜索空间尺寸。默认等于 [srcMat]；ROI 局部缩放时是 1920 基准尺寸，
+     * 这样参考画布换算、模板尺寸和匹配分数都与「整帧先缩放」完全一致，但不再整帧 resize。
+     */
+    protected open val searchWidth: Int get() = srcMat.cols()
+    protected open val searchHeight: Int get() = srcMat.rows()
+
+    /** 取搜索空间里某块 ROI 的可匹配图像。默认是 [srcMat] 的 ROI 视图。 */
+    protected open fun materializeSearchRoi(roi: IntRect): OwnedMat =
+        if (roi.isDefault()) OwnedMat(srcMat, false) else OwnedMat(MatOps.roiView(srcMat, roi), true)
 
     fun deriveCrop(x: Int, y: Int, w: Int, h: Int): ImageRegion {
         val rect = IntRect(x, y, w, h).clampTo(srcMat.cols(), srcMat.rows())
@@ -83,24 +93,14 @@ open class ImageRegion(
 
         val search = resolveSearch(ro) ?: return Region()
         var ownedSource: Mat? = null
-        var ownedRoiView: Mat? = null
+        var ownedRoi: OwnedMat? = null
         var ownedTemplate: Mat? = null
         var ownedMask: Mat? = null
         try {
-            val source = templateMatchSource(ro).also { if (it !== cacheGreyMatSafe && it !== srcMat) ownedSource = it }
-            var roi = source
-            if (!search.effectiveRoi.isDefault()) {
-                if (!isRoiInside(source, search.effectiveRoi)) {
-                    Log.e(
-                        TAG,
-                        "在图像${source.cols()}x${source.rows()}中查找模板,名称：${ro.name}," +
-                            "ROI位置${search.effectiveRoi.x}x${search.effectiveRoi.y}," +
-                            "区域${search.effectiveRoi.width}x${search.effectiveRoi.height},边界溢出！",
-                    )
-                }
-                ownedRoiView = MatOps.roiView(source, search.effectiveRoi)
-                roi = ownedRoiView
-            }
+            val roiView = materializeSearchRoi(search.effectiveRoi).also { ownedRoi = it }.mat
+            // 灰度/二值化只对 ROI 做：整帧灰度既浪费又会被 ROI 之外的内容拖慢。
+            val source = roiMatchSource(ro, roiView).also { if (it !== roiView) ownedSource = it }
+            val roi = source
 
             val effectiveTemplate = effectiveTemplate(ro, template, search).also {
                 if (it !== template) ownedTemplate = it
@@ -121,16 +121,17 @@ open class ImageRegion(
                 ro.threshold,
             ) ?: return Region()
 
-            val hit = derive(
+            val hitRect = IntRect(
                 match.x + search.effectiveRoi.x,
                 match.y + search.effectiveRoi.y,
                 effectiveTemplate.cols(),
                 effectiveTemplate.rows(),
             )
+            val hit = derive(hitRect.x, hitRect.y, hitRect.width, hitRect.height)
             hit.matchScore = match.score
             return hit
         } finally {
-            ownedRoiView?.release()
+            ownedRoi?.releaseIfOwned()
             ownedSource?.release()
             ownedTemplate?.release()
             ownedMask?.release()
@@ -142,16 +143,13 @@ open class ImageRegion(
 
         val search = resolveSearch(ro) ?: return emptyList()
         var ownedSource: Mat? = null
-        var ownedRoiView: Mat? = null
+        var ownedRoi: OwnedMat? = null
         var ownedTemplate: Mat? = null
         var ownedMask: Mat? = null
         try {
-            val source = templateMatchSource(ro).also { if (it !== cacheGreyMatSafe && it !== srcMat) ownedSource = it }
-            var roi = source
-            if (!search.effectiveRoi.isDefault()) {
-                ownedRoiView = MatOps.roiView(source, search.effectiveRoi)
-                roi = ownedRoiView
-            }
+            val roiView = materializeSearchRoi(search.effectiveRoi).also { ownedRoi = it }.mat
+            val source = roiMatchSource(ro, roiView).also { if (it !== roiView) ownedSource = it }
+            val roi = source
 
             val effectiveTemplate = effectiveTemplate(ro, template, search).also {
                 if (it !== template) ownedTemplate = it
@@ -172,15 +170,16 @@ open class ImageRegion(
                 ro.threshold,
                 ro.maxMatchCount,
             ).map { match ->
-                derive(
+                val hitRect = IntRect(
                     match.x + search.effectiveRoi.x,
                     match.y + search.effectiveRoi.y,
                     effectiveTemplate.cols(),
                     effectiveTemplate.rows(),
-                ).also { it.matchScore = match.score }
+                )
+                derive(hitRect.x, hitRect.y, hitRect.width, hitRect.height).also { it.matchScore = match.score }
             }
         } finally {
-            ownedRoiView?.release()
+            ownedRoi?.releaseIfOwned()
             ownedSource?.release()
             ownedTemplate?.release()
             ownedMask?.release()
@@ -192,28 +191,27 @@ open class ImageRegion(
             throw IllegalArgumentException("[OCR]识别对象${ro.name}的匹配文本不能全为空")
         }
         val search = resolveSearch(ro) ?: return Region()
-        val ownedRoi = if (!search.effectiveRoi.isDefault()) MatOps.roiView(srcMat, search.effectiveRoi) else null
+        val ownedRoi = materializeSearchRoi(search.effectiveRoi)
         try {
-            val roi = ownedRoi ?: srcMat
-            val result = ocrService.recognize(roi)
+            val result = ocrService.recognize(ownedRoi.mat)
             val text = OcrText.normalize(result.text, ro.replaceDictionary)
             return if (OcrText.matches(text, ro.allContainMatchText, ro.oneContainMatchText, ro.regexMatchText)) {
-                derive(search.effectiveRoi.takeUnless { it.isDefault() } ?: IntRect(0, 0, width, height))
+                derive(search.effectiveRoi.takeUnless { it.isDefault() } ?: IntRect(0, 0, searchWidth, searchHeight))
             } else {
                 Region()
             }
         } finally {
-            ownedRoi?.release()
+            ownedRoi.releaseIfOwned()
         }
     }
 
     private fun findOcr(ro: RecognitionObject): Region {
         val search = resolveSearch(ro) ?: return Region()
-        val ownedRoi = if (!search.effectiveRoi.isDefault()) MatOps.roiView(srcMat, search.effectiveRoi) else null
+        val ownedRoi = materializeSearchRoi(search.effectiveRoi)
         var colorConverted: Mat? = null
         var colorMasked: Mat? = null
         try {
-            var roi = ownedRoi ?: srcMat
+            var roi = ownedRoi.mat
             if (ro.recognitionType == RecognitionTypes.ColorRangeAndOcr) {
                 val converted = if (ro.colorConversion == ColorConversion.None) {
                     roi
@@ -228,11 +226,11 @@ open class ImageRegion(
             if (text.isEmpty()) {
                 return Region()
             }
-            val hit = derive(search.effectiveRoi.takeUnless { it.isDefault() } ?: IntRect(0, 0, width, height))
+            val hit = derive(search.effectiveRoi.takeUnless { it.isDefault() } ?: IntRect(0, 0, searchWidth, searchHeight))
             hit.text = text
             return hit
         } finally {
-            ownedRoi?.release()
+            ownedRoi.releaseIfOwned()
             colorConverted?.release()
             colorMasked?.release()
         }
@@ -240,9 +238,9 @@ open class ImageRegion(
 
     private fun findOcrMulti(ro: RecognitionObject): List<Region> {
         val search = resolveSearch(ro) ?: return emptyList()
-        val ownedRoi = if (!search.effectiveRoi.isDefault()) MatOps.roiView(srcMat, search.effectiveRoi) else null
+        val ownedRoi = materializeSearchRoi(search.effectiveRoi)
         try {
-            val roi = ownedRoi ?: srcMat
+            val roi = ownedRoi.mat
             val result = ocrService.recognize(roi)
             val offsetX = if (search.effectiveRoi.isDefault()) 0 else search.effectiveRoi.x
             val offsetY = if (search.effectiveRoi.isDefault()) 0 else search.effectiveRoi.y
@@ -251,20 +249,21 @@ open class ImageRegion(
                 if (clamped.isEmpty()) {
                     null
                 } else {
-                    derive(clamped.offset(offsetX, offsetY)).also {
+                    val rect = clamped.offset(offsetX, offsetY)
+                    derive(rect).also {
                         it.text = OcrText.applyReplacements(ocrRegion.text, ro.replaceDictionary)
                     }
                 }
             }
         } finally {
-            ownedRoi?.release()
+            ownedRoi.releaseIfOwned()
         }
     }
 
     private fun resolveSearch(ro: RecognitionObject): ReferenceSearchResult? {
         return ReferenceSearch.tryGetRegion(
-            srcWidth = srcMat.cols(),
-            srcHeight = srcMat.rows(),
+            srcWidth = searchWidth,
+            srcHeight = searchHeight,
             roi = ro.regionOfInterest,
             referenceImageSize = ro.referenceImageSize,
             referenceBoundingBox = ro.referenceBoundingBox,
@@ -286,14 +285,20 @@ open class ImageRegion(
             ?: throw IllegalArgumentException("[TemplateMatch]识别对象${ro.name}的模板图片不能为null")
     }
 
-    private fun templateMatchSource(ro: RecognitionObject): Mat {
+    /** 匹配源只对 ROI 生成：整帧灰度既浪费，ROI 之外的内容也用不上。 */
+    private fun roiMatchSource(ro: RecognitionObject, roi: Mat): Mat {
         if (ro.use3Channels) {
-            return srcMat
+            return roi
         }
-        if (ro.useBinaryMatch) {
-            return MatOps.binary(cacheGreyMatSafe, ro.binaryThreshold)
+        val gray = MatOps.bgrToGray(roi)
+        if (!ro.useBinaryMatch) {
+            return gray
         }
-        return cacheGreyMatSafe
+        return try {
+            MatOps.binary(gray, ro.binaryThreshold)
+        } finally {
+            gray.release()
+        }
     }
 
     private fun effectiveTemplate(
@@ -321,18 +326,9 @@ open class ImageRegion(
         )
     }
 
-    private fun isRoiInside(src: Mat, roi: IntRect): Boolean {
-        return roi.x >= 0 && roi.y >= 0 &&
-            roi.width >= 0 && roi.height >= 0 &&
-            roi.x + roi.width <= src.cols() &&
-            roi.y + roi.height <= src.rows()
-    }
-
     internal fun releaseOwnedMats() {
         if (released) return
         released = true
-        cacheGreyMat?.release()
-        cacheGreyMat = null
         if (ownsMat) {
             srcMat.release()
         }
@@ -341,10 +337,6 @@ open class ImageRegion(
     override fun close() {
         releaseOwnedMats()
         super.close()
-    }
-
-    private companion object {
-        private const val TAG = "BetterGI.Region"
     }
 }
 
@@ -358,7 +350,8 @@ class GameCaptureRegion(
 ) : ImageRegion(srcMat, x, y, prev, prevConverter, ownsMat = true, ocrService = ocrService) {
 
     /**
-     * 捕获宽大于 1920 时缩到 1080P 宽，坐标通过 [ScaleConverter] 回到原生分辨率。
+     * 捕获宽大于 1920 时整帧缩到 1080P 宽，坐标通过 [ScaleConverter] 回到原生分辨率。
+     * 主流程已改用 [RoiLocalRegion]；这里保留给对拍测试和需要整帧缩放的旧路径。
      */
     fun deriveTo1080P(): ImageRegion {
         if (width <= 1920) {
@@ -382,5 +375,71 @@ class GameCaptureRegion(
     fun to1080PPos(nativeX: Double, nativeY: Double): Pair<Int, Int> {
         val scale = if (width > 1920) width / 1920.0 else 1.0
         return round(nativeX / scale).toInt() to round(nativeY / scale).toInt()
+    }
+}
+
+/**
+ * 宽于 1920 时的识别区域：**坐标空间与 [GameCaptureRegion.deriveTo1080P] 完全一致**（1920 基准），
+ * 但不再整帧 resize——只把实际要匹配的那块 ROI 从原生帧裁出来再缩放。
+ *
+ * 命中结果的 `.x/.y` 仍是基准坐标，`toNativeCaptureRect()` / `centerOnNativeCapture()` 经
+ * [ScaleConverter] 回到原生分辨率，调用方无需改动。
+ */
+class RoiLocalRegion(
+    private val nativeRegion: GameCaptureRegion,
+    ocrService: IOcrService = OcrFactory.default,
+) : ImageRegion(
+    srcMat = nativeRegion.srcMat,
+    x = 0,
+    y = 0,
+    prev = nativeRegion,
+    prevConverter = ScaleConverter(nativeRegion.width / BASELINE_WIDTH.toDouble()),
+    ownsMat = false,
+    ocrService = ocrService,
+) {
+    private val scale: Double = nativeRegion.width / BASELINE_WIDTH.toDouble()
+
+    init {
+        // Region 的宽高来自 srcMat（原生尺寸），这里改写成搜索空间尺寸，
+        // 让模板加载与参考画布换算和「整帧缩放」保持一致。
+        width = BASELINE_WIDTH
+        height = round(nativeRegion.height / scale).toInt()
+    }
+
+    override val searchWidth: Int get() = BASELINE_WIDTH
+
+    override val searchHeight: Int get() = height
+
+    /**
+     * 只把需要匹配的那块 ROI 从原生帧取样出来，采样几何与「整帧 resize 后裁 ROI」完全一致：
+     * `dst(x) = src((x + roi.x + 0.5) * scale - 0.5)`，与 `Imgproc.resize` 的像素中心约定相同。
+     * 用 `warpAffine` + `WARP_INVERSE_MAP` 实现，避免 crop 后再 resize 带来的拉伸和分数漂移。
+     */
+    override fun materializeSearchRoi(roi: IntRect): OwnedMat {
+        val target = if (roi.isDefault()) IntRect(0, 0, searchWidth, searchHeight) else roi
+        val matrix = Mat.zeros(2, 3, CvType.CV_64F)
+        matrix.put(0, 0, scale, 0.0, (target.x + 0.5) * scale - 0.5)
+        matrix.put(1, 0, 0.0, scale, (target.y + 0.5) * scale - 0.5)
+        val dst = Mat()
+        return try {
+            Imgproc.warpAffine(
+                srcMat,
+                dst,
+                matrix,
+                Size(target.width.toDouble(), target.height.toDouble()),
+                Imgproc.INTER_LINEAR or Imgproc.WARP_INVERSE_MAP,
+                Core.BORDER_REPLICATE,
+            )
+            OwnedMat(dst, true)
+        } catch (t: Throwable) {
+            dst.release()
+            throw t
+        } finally {
+            matrix.release()
+        }
+    }
+
+    private companion object {
+        const val BASELINE_WIDTH = 1920
     }
 }
