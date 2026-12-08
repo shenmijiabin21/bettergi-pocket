@@ -1,6 +1,7 @@
 package com.bettergi.pocket.feature.autoskip
 
 import android.util.Log
+import com.bettergi.pocket.BuildConfig
 import com.bettergi.pocket.input.ActionEmitter
 import com.bettergi.pocket.input.ClickAction
 import com.bettergi.pocket.recognition.RecognitionAssets
@@ -51,7 +52,9 @@ class AutoSkipFeature(
 
         if (now < nextOptionClickAtMs) return
 
-        Log.i(TAG, "click top chat icon at $topX,$topY score=${top.matchScore} count=${hits.size}")
+        if (BuildConfig.DEBUG) {
+            Log.i(TAG, "click top chat icon at $topX,$topY score=${top.matchScore} count=${hits.size}")
+        }
         actions.emit(ClickAction(topX, topY))
         events?.onChatIconClicked(topX, topY)
         nextOptionClickAtMs = now + OPTION_CLICK_COOLDOWN_MS

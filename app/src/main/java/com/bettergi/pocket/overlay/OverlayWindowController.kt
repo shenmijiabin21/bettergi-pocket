@@ -45,7 +45,6 @@ import com.bettergi.pocket.R
 import com.bettergi.pocket.BuildConfig
 import com.bettergi.pocket.analytics.BaiduAnalytics
 import com.bettergi.pocket.bilibili.BilibiliSpaceOpener
-import com.bettergi.pocket.feature.autopick.AutoPickFeature
 import com.bettergi.pocket.feature.autoskip.AutoSkipEvents
 import com.bettergi.pocket.genshin.GenshinLaunchResult
 import com.bettergi.pocket.genshin.GenshinLauncher
@@ -114,17 +113,16 @@ class OverlayWindowController(
     private var switchEnabled: SwitchCompat? = null
     private var switchAutoSkip: SwitchCompat? = null
     private var quickSkipChip: TextView? = null
-    private var switchAutoPick: SwitchCompat? = null
     private var autoLaunchChip: TextView? = null
     private var launchSubtitle: TextView? = null
     private var logToggleButton: ImageButton? = null
     private var rowAutoSkip: View? = null
-    private var rowAutoPick: View? = null
     private var rowShizuku: View? = null
     private var shizukuStatus: TextView? = null
     private var shizukuAction: TextView? = null
     private val shizukuListener: (ShizukuInputBackend.State) -> Unit = {
-        mainHandler.post { refreshShizukuStatus(); refreshStatus() }
+        // ShizukuInputBackend 已经在主线程回调，这里直接刷新。
+        refreshShizukuStatus(); refreshStatus()
     }
     private var rowLaunch: View? = null
     private var pathingRow: View? = null
@@ -180,7 +178,6 @@ class OverlayWindowController(
             switchEnabled?.isChecked = settings.screenShareEnabled
             switchAutoSkip?.isChecked = settings.autoSkipEnabled
             quickSkipChip?.isSelected = settings.quickSkipDialogueEnabled
-            switchAutoPick?.isChecked = settings.autoPickEnabled
             autoLaunchChip?.isSelected = settings.autoLaunchGenshinEnabled
             applyFeatureEnabled(settings)
             refreshLaunchHint()
@@ -210,16 +207,11 @@ class OverlayWindowController(
         chatBadge = root.findViewById(R.id.overlay_chat_badge)
         switchEnabled = root.findViewById(R.id.overlay_switch_enabled)
         switchAutoSkip = root.findViewById(R.id.overlay_switch_auto_skip)
-        switchAutoPick = root.findViewById(R.id.overlay_switch_auto_pick)
         quickSkipChip = root.findViewById(R.id.overlay_quick_skip_chip)
         autoLaunchChip = root.findViewById(R.id.overlay_auto_launch_chip)
         launchSubtitle = root.findViewById(R.id.overlay_launch_subtitle)
         logToggleButton = root.findViewById(R.id.overlay_log_toggle)
         rowAutoSkip = root.findViewById(R.id.overlay_row_auto_skip)
-        rowAutoPick = root.findViewById<View>(R.id.overlay_row_auto_pick).also {
-            it.visibility = if (AutoPickFeature.AVAILABLE) View.VISIBLE else View.GONE
-            if (!AutoPickFeature.AVAILABLE) settingsRepository.setAutoPickEnabled(false)
-        }
         rowLaunch = root.findViewById(R.id.overlay_row_launch)
         rowShizuku = root.findViewById(R.id.overlay_row_shizuku)
         shizukuStatus = root.findViewById<TextView>(R.id.overlay_shizuku_status)
@@ -279,10 +271,6 @@ class OverlayWindowController(
             if (!config.screenShareEnabled) hintNeedShare() else settingsRepository.setQuickSkipDialogueEnabled(!config.quickSkipDialogueEnabled)
         }
         autoLaunchChip?.setOnClickListener { settingsRepository.setAutoLaunchGenshinEnabled(!settingsRepository.get().autoLaunchGenshinEnabled) }
-        switchAutoPick?.setOnCheckedChangeListener { _, checked -> if (!updatingUi) {
-            settingsRepository.setAutoPickEnabled(checked); BaiduAnalytics.event("auto_pick_toggle", checked.toString())
-            if (checked && !inputAvailable()) requestInputChannel()
-        } }
         rowShizuku?.setOnClickListener { requestInputChannel() }
         ShizukuInputBackend.addListener(shizukuListener)
         OverlayUi.leadingIcon(quickSkipChip!!, R.drawable.ic_ui_fast_forward, size = 14)
@@ -441,11 +429,9 @@ class OverlayWindowController(
         switchAutoSkip = null
         quickSkipChip = null
         autoLaunchChip = null
-        switchAutoPick = null
         launchSubtitle = null
         logToggleButton = null
         rowAutoSkip = null
-        rowAutoPick = null
         rowShizuku = null
         shizukuStatus = null
         shizukuAction = null
@@ -610,8 +596,6 @@ class OverlayWindowController(
     private fun applyFeatureEnabled(settings: TriggerSettings) {
         val shareOn = settings.screenShareEnabled
         switchAutoSkip?.alpha = if (shareOn) 1f else .38f
-        switchAutoPick?.isEnabled = shareOn
-        rowAutoPick?.alpha = if (shareOn) 1f else .45f
         quickSkipChip?.apply { alpha = if (shareOn) 1f else .38f
             text = if (overlayFontScale > 1.1f) "快跳" else "快速跳过"
             setTextColor(ContextCompat.getColor(themedContext, if (settings.quickSkipDialogueEnabled) R.color.pocket_primary else R.color.pocket_text_secondary))

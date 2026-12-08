@@ -16,7 +16,6 @@ import com.bettergi.pocket.MainActivity
 import com.bettergi.pocket.R
 import com.bettergi.pocket.capture.CapturePermissionActivity
 import com.bettergi.pocket.capture.ScreenCaptureController
-import com.bettergi.pocket.feature.autopick.AutoPickFeature
 import com.bettergi.pocket.feature.autoskip.AutoSkipFeature
 import com.bettergi.pocket.genshin.GenshinLaunchMonitor
 import com.bettergi.pocket.genshin.GenshinLauncher
@@ -115,7 +114,6 @@ class TriggerForegroundService : Service() {
             settingsRepository = settingsRepository,
             captureController = captureController,
             features = listOf(
-                AutoPickFeature(),
                 AutoSkipFeature(recognitionAssets, overlayController),
             ),
             actionController = actionController,

@@ -88,20 +88,29 @@ App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (
 > 仍然存在、但改动面较大的两项：识别按 ROI 局部缩放（现在是整帧 resize 到 1920 宽）、
 > 以及把路线线程的注入调用从「每步一次 binder」合并成批量指令。
 
-## 七、用户侧步骤
+## 七、代码清理
+
+- 删除自动拾取死代码：`AutoPickFeature`（`AVAILABLE=false`，点击屏幕底边正中、800ms 间隔都是已知不可用的旧值）及其测试、
+  `TriggerSettings.autoPickEnabled`、设置键、悬浮窗那一行和 XML。自动拾取要恢复的话需要另做：标定 `pickup` 点 + 识别物品交互条 + 200ms 间隔。
+- 删除无人调用的 API：`PathingController.isPaused()`、`NoOpAutomationController`。
+- 日志降噪：`dragStep` 拆分、对话选项点击、点击去重/队列满都改成只在 `BuildConfig.DEBUG` 下输出；
+  「Shizuku 未连接」「点击未执行」「注入失败」等异常路径仍然保留。
+- `ShizukuInputBackend` 的状态监听统一在主线程回调（含注册时的首次回调），监听者不需要自己切线程。
+
+## 八、用户侧步骤
 
 1. 安装 Shizuku，用无线调试（Android 11+）或 root 激活。
 2. 打开助手 → 悬浮球面板 → **Shizuku 输入** 行，点右侧「授权」完成授权。
 3. 状态显示「已连接 · …」即可使用；显示「未安装或未启动」时自动点击与地图追踪不可用。
 
-## 八、已知代价
+## 九、已知代价
 
 - 需要额外安装 Shizuku，每次开机要重新激活。
 - `ShizukuInputService` 必须 public + 无参构造（同时提供 `Context` 构造），AIDL Stub 要在同一个 APK 的 dex 里（已加 keep 规则）。
 - 反射 `InputManager` 属于隐藏 API；若被拦会自动退到 `Instrumentation`（同步注入，单次更慢）。
 - 通道不可用时功能直接停用（不点、不跑路线），这是刻意的：宁可不点，也不要乱点。
 
-## 九、与 Shizuku 版本的兼容性（已核对 v13.6.0）
+## 十、与 Shizuku 版本的兼容性（已核对 v13.6.0）
 
 - **依赖不用升级**：`dev.rikka.shizuku:api|provider|shared|aidl` 在 Maven Central 的最新版本仍是 **13.1.5**（共 12 个版本）。
   `v13.6.0` 是 **Shizuku 应用**的版本，API 协议版本是 `ShizukuApiConstants.SERVER_VERSION = 13`、`SERVER_PATCH_VERSION = 6`。
@@ -119,7 +128,7 @@ App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (
 - API 方法签名在 master 上与 13.1.5 完全一致：`pingBinder` / `isPreV11` / `checkSelfPermission` / `requestPermission(int)` /
   `addRequestPermissionResultListener` / `addBinderDeadListener` / `bindUserService` / `unbindUserService`。
 
-## 十、验证清单
+## 十一、验证清单
 
 - [ ] 单点：注入 DOWN → 若干 MOVE → UP，开发者选项「显示点按操作反馈」能看到落点。
 - [ ] 多点：摇杆按住 + 视角拖动 + 点按同时存在 2 秒，三个触点都在。

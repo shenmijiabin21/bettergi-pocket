@@ -270,9 +270,11 @@ object ShizukuInputBackend {
             else -> State.NotGranted
         }
 
+    /** 注册状态监听。回调统一在主线程执行（包括注册时的首次回调），监听者不用再自己 post。 */
     fun addListener(listener: (State) -> Unit) {
         listeners += listener
-        listener(state)
+        val current = state
+        mainHandler.post { runCatching { listener(current) } }
     }
 
     fun removeListener(listener: (State) -> Unit) {
@@ -355,8 +357,11 @@ object ShizukuInputBackend {
 
     private fun notifyState() {
         val current = state
-        listeners.forEach { listener ->
-            runCatching { listener(current) }
+        // 状态变化可能来自 binder 回调线程，统一 post 到主线程，监听者不需要自己切线程。
+        mainHandler.post {
+            listeners.forEach { listener ->
+                runCatching { listener(current) }
+            }
         }
     }
 

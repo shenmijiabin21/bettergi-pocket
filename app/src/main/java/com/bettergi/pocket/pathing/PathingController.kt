@@ -111,8 +111,6 @@ class PathingController(
         }
     }
 
-    fun isPaused(): Boolean = runtime?.paused == true
-
     /**
      * 暂停 / 继续。只在执行路线时可用：暂停后路线线程在下一个门点挂起并释放全部触点，
      * 继续时从当前路径点接着走（闭环会重新定位、重新转向），不重跑队列。

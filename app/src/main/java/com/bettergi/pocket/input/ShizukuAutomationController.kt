@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.bettergi.pocket.BuildConfig
 import com.bettergi.pocket.overlay.OverlayWindowController
 import com.bettergi.pocket.pathing.input.ShizukuTouchClient
 import com.bettergi.pocket.shizuku.ShizukuInputBackend
@@ -47,11 +48,11 @@ class ShizukuAutomationController(
         val pending = Pending(click, SystemClock.uptimeMillis())
         synchronized(lock) {
             if (queued > 0 && click.x == lastX && click.y == lastY) {
-                Log.w(TAG, "队列中已有同坐标点击，丢弃 ${click.x},${click.y}")
+                if (BuildConfig.DEBUG) Log.d(TAG, "队列中已有同坐标点击，丢弃 ${click.x},${click.y}")
                 return
             }
             if (queued >= MAX_PENDING) {
-                Log.w(TAG, "点击队列已满，丢弃 ${click.x},${click.y}")
+                if (BuildConfig.DEBUG) Log.d(TAG, "点击队列已满，丢弃 ${click.x},${click.y}")
                 return
             }
             queued += 1

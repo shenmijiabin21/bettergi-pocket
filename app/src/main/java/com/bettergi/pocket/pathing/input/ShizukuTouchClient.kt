@@ -1,6 +1,7 @@
 package com.bettergi.pocket.pathing.input
 
 import android.util.Log
+import com.bettergi.pocket.BuildConfig
 import com.bettergi.pocket.shizuku.IShizukuInput
 import com.bettergi.pocket.shizuku.ShizukuInputBackend
 import java.util.concurrent.atomic.AtomicInteger
@@ -131,7 +132,9 @@ class ShizukuTouchClient(
             if (step < steps && !sleep(STEP_GAP_MS)) return false
         }
         lastDrag = x to y
-        Log.v(TAG, "dragStep 拆成 $steps 段，位移 $distance 像素")
+        if (BuildConfig.DEBUG) {
+            Log.v(TAG, "dragStep 拆成 $steps 段，位移 $distance 像素")
+        }
         return true
     }
 
