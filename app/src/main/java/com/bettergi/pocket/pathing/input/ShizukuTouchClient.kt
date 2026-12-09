@@ -39,7 +39,10 @@ class ShizukuTouchClient(
     override fun tap(x: Int, y: Int, durationMs: Long): Boolean {
         if (x < 0 || y < 0) return false
         val name = nextName("tap")
-        if (!down(name, x, y)) return false
+        if (!down(name, x, y)) {
+            discard(name)
+            return false
+        }
         if (!sleep(durationMs.coerceAtLeast(1L))) {
             up(name)
             return false
@@ -50,7 +53,10 @@ class ShizukuTouchClient(
     override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean {
         if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0) return false
         val name = nextName("swipe")
-        if (!down(name, x1, y1)) return false
+        if (!down(name, x1, y1)) {
+            discard(name)
+            return false
+        }
         val steps = stepsFor(durationMs)
         for (step in 1..steps) {
             val ratio = step.toDouble() / steps
@@ -80,7 +86,10 @@ class ShizukuTouchClient(
         val to = endSpan / 2.0
         val left = nextName("pinchL")
         val right = nextName("pinchR")
-        if (!down(left, (centerX - from).roundToInt(), centerY)) return false
+        if (!down(left, (centerX - from).roundToInt(), centerY)) {
+            discard(left)
+            return false
+        }
         if (!down(right, (centerX + from).roundToInt(), centerY)) {
             up(left)
             return false
@@ -177,6 +186,16 @@ class ShizukuTouchClient(
         call(service) { it.forget(name); true }
         if (name == DRAG) lastDrag = null
         return false
+    }
+
+    /**
+     * 按下注入失败时，shell 端可能已经把触点记进了状态机（`PointerStream` 是先改状态再注入）。
+     * 不显式丢弃的话，下一次手势会退化成「第二根手指」的 POINTER_DOWN，整条流再也收不到
+     * ACTION_UP，通道就此永久失效。丢弃后编号也会归还给 0..31 的空闲池。
+     */
+    private fun discard(name: String) {
+        val service = remote() ?: return
+        call(service) { it.forget(name); true }
     }
 
     private fun call(service: IShizukuInput, block: (IShizukuInput) -> Boolean): Boolean {

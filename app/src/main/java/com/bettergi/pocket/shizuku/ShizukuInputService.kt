@@ -42,6 +42,9 @@ class ShizukuInputService() : IShizukuInput.Stub() {
     /** 客户端包名，用来防止 PID 被别的进程复用后误判。 */
     private val clientPackage: String? = appContext?.packageName ?: selfPackageName()
 
+    /** 连续判死次数：单次判死可能是 /proc 读不到造成的误判，连续两次才真的回收。 */
+    private var deadStrikes = 0
+
     private val watchdog = Thread({
         while (true) {
             try {
@@ -51,8 +54,16 @@ class ShizukuInputService() : IShizukuInput.Stub() {
             }
             val pid = clientPid
             if (pid <= 0) continue
-            if (isProcessAlive(pid)) continue
-            Log.i(TAG, "客户端进程 $pid 已不存在，抬起全部触点后退出 shell 进程")
+            if (isProcessAlive(pid)) {
+                deadStrikes = 0
+                continue
+            }
+            deadStrikes += 1
+            if (deadStrikes < WATCHDOG_STRIKES) {
+                Log.w(TAG, "客户端进程 $pid 第 $deadStrikes 次判死，先不回收")
+                continue
+            }
+            Log.i(TAG, "客户端进程 $pid 连续 $deadStrikes 次不存在，抬起全部触点后退出 shell 进程")
             runCatching { releaseAll() }
             android.os.Process.killProcess(android.os.Process.myPid())
             return@Thread
@@ -203,6 +214,9 @@ class ShizukuInputService() : IShizukuInput.Stub() {
 
         /** 客户端存活检查周期：应用被系统杀掉后，shell 进程最多再活这么久。 */
         const val WATCHDOG_INTERVAL_MS = 5000L
+
+        /** 连续判死多少次才真的回收 shell 进程。 */
+        const val WATCHDOG_STRIKES = 2
     }
 
     private fun rememberCaller() {
@@ -230,6 +244,9 @@ class ShizukuInputService() : IShizukuInput.Stub() {
                 .takeWhile { it != 0.toByte() }
                 .toByteArray()
                 .toString(Charsets.UTF_8)
+            // 读不到 cmdline（权限/SELinux 拦成空内容）时保守认为还活着：
+            // 误杀会直接掐断正在运行的注入通道，而误留只是多留一个 shell 进程。
+            if (cmdline.isBlank()) return true
             cmdline == expected || cmdline.startsWith("$expected:")
         } catch (_: Throwable) {
             // 读不到 cmdline 时保守认为还活着，避免误杀正在运行的客户端。

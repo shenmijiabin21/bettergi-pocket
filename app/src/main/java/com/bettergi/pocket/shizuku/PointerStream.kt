@@ -8,13 +8,16 @@ package com.bettergi.pocket.shizuku
  * - 第一个触点用 [PointerEventKind.DOWN]，其后用 [PointerEventKind.POINTER_DOWN]。
  * - 抬起时事件里仍要包含被抬起的触点，`actionIndex` 指向它，发送后才从状态里移除。
  * - 最后一个触点抬起用 [PointerEventKind.UP] 结束整条流。
+ *
+ * **指针编号必须留在 0..31**：`InputDispatcher` 用 `BitSet32` 记录触点编号，编号 ≥ 32 的事件会被
+ * `injectInputEvent` 直接拒绝（真机实测：编号 0..31 全部成功，编号 32 起同步返回 false）。
+ * 因此编号不能自增到天上去，必须从 0..31 里取**当前空闲的最小编号**，抬起或丢弃后立即归还。
  */
 class PointerStream {
 
     class Finger(val pointerId: Int, var x: Int, var y: Int)
 
     private val fingers = LinkedHashMap<String, Finger>()
-    private var nextPointerId = 0
 
     val isEmpty: Boolean get() = fingers.isEmpty()
 
@@ -22,7 +25,7 @@ class PointerStream {
 
     fun names(): List<String> = fingers.keys.toList()
 
-    /** 按下或移动。坐标为负或名称为空时返回 null，不产生事件。 */
+    /** 按下或移动。坐标为负、名称为空或 32 个触点全被占用时返回 null，不产生事件。 */
     fun down(name: String, x: Int, y: Int): PointerFrame? {
         if (name.isEmpty() || x < 0 || y < 0) return null
         val existing = fingers[name]
@@ -31,8 +34,9 @@ class PointerStream {
             existing.y = y
             return frame(PointerEventKind.MOVE, 0)
         }
+        val pointerId = allocatePointerId() ?: return null
         val first = fingers.isEmpty()
-        fingers[name] = Finger(nextPointerId++, x, y)
+        fingers[name] = Finger(pointerId, x, y)
         return frame(if (first) PointerEventKind.DOWN else PointerEventKind.POINTER_DOWN, fingers.size - 1)
     }
 
@@ -74,6 +78,14 @@ class PointerStream {
     /** 丢弃单个触点，不产生事件。触点不存在时返回 false。 */
     fun forget(name: String): Boolean = fingers.remove(name) != null
 
+    /** 取当前空闲的最小编号；32 个编号全被占用时返回 null。 */
+    private fun allocatePointerId(): Int? {
+        for (candidate in 0 until MAX_POINTER_IDS) {
+            if (fingers.values.none { it.pointerId == candidate }) return candidate
+        }
+        return null
+    }
+
     private fun frame(kind: PointerEventKind, actionIndex: Int): PointerFrame {
         val list = fingers.values.toList()
         return PointerFrame(
@@ -83,6 +95,11 @@ class PointerStream {
             xs = FloatArray(list.size) { list[it].x.toFloat() },
             ys = FloatArray(list.size) { list[it].y.toFloat() },
         )
+    }
+
+    companion object {
+        /** `InputDispatcher` 用 BitSet32 记录触点编号，编号必须小于 32，否则注入会被同步拒绝。 */
+        const val MAX_POINTER_IDS = 32
     }
 }
 

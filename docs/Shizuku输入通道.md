@@ -60,6 +60,7 @@ App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (
 | `flags` | `0` | 不带 `FLAG_IS_ACCESSIBILITY_EVENT` |
 | `downTime` | 整条流共用 DOWN 时刻，UP 后清零 | 系统按 downTime 归组 |
 | 指针顺序 | 每次注入都发全部触点，顺序固定 | 否则 `InputDispatcher` 判定指针不一致并丢弃 |
+| 指针编号 | **只用 0..31**，取当前空闲的最小编号，抬起或丢弃后立即归还 | `InputDispatcher` 用 `BitSet32` 记录触点编号；**真机实测编号 0..31 全部成功，编号 32 起 `injectInputEvent` 同步返回 false** |
 | 抬手模式 | 只有整条流最后一个触点用 `WAIT_FOR_FINISH`，中间抬单指用 `ASYNC` | 保证返回时触点已离开，又不拖慢摇杆和视角 |
 | 大位移 `dragStep` | 拆成 2~5 段 MOVE，段间 8 ms | 一次跨越几十像素的单个 MOVE 可能被游戏忽略 |
 | 重复抬起未知触点 | 返回 `true` | 避免把无害的重复释放当成注入失败而硬复位 |
@@ -75,6 +76,31 @@ App 进程 (com.bettergi.pocket)                Shizuku 拉起的 shell 进程 (
 | 先开应用后启 Shizuku 不会自动连 | 注册 `addBinderReceivedListenerSticky`，binder 到达且已授权时自动绑定 |
 | 应用被杀后 shell 进程残留 | `daemon(false)`，解绑时 `remove=true` |
 | 抬手失败把整条流清空，App 侧却以为摇杆还按着 | shell 端新增 `forget(id)` 只丢单个触点；App 侧同步清掉视角触点记录 |
+| 指针编号自增越界，自动对话约 7 秒后注入全部被拒 | `PointerStream` 改为 0..31 空闲最小编号复用，抬起/丢弃立即归还（快跳 220ms 冷却 → 32 次约 7 秒必踩） |
+| 一次注入失败后 shell 端残留触点，后续手势退化成「第二根手指」，通道永久失效 | `ShizukuTouchClient` 按下失败立即 `forget`；`ShizukuAutomationController` 失败后 `releaseAll()` + `resetRemoteState()` 自愈 |
+| 两个点击的穿透收尾互相 `removeCallbacks` 抵消，`passthroughDepth` 降不回 0，悬浮窗永久透明且不可触摸 | 不再取消别人的恢复：每次成功准备配一次延迟恢复，`restoreClickPassthrough` 本身幂等 |
+| shell 进程被回收后无人重绑，自动点击与地图追踪永久停用 | `onServiceDisconnected` 后带退避自动重绑（1.5s 起、间隔 6s、最多 5 次），用户主动解绑后不再重绑 |
+| 看门狗把「读不到 cmdline」当成客户端已死，5 秒自杀 | 空 cmdline 视为存活；连续 2 次判死（10 秒）才回收 shell 进程 |
+
+## 五点五、指针编号上限（2026-12-09 真机实测）
+
+设备 24129PN74C（Android 17 / SDK 37，MIUI），Shizuku 13.6.0.r1086，注入后端 `IInputManager.injectInputEvent deviceId=8`。
+
+用 Debug 广播入口 `com.bettergi.pocket.debug.TAP` 连发 40 次注入（落点 600,1500，duration 60）：
+
+| 次数 | 指针编号 | 结果 |
+|---|---|---|
+| 1–32 | 0–31 | `gestureAccepted=true`，MIUI 正常派发 |
+| 33 | **32** | `注入失败 PointerFrame(DOWN, index=0, ids=32, ...)` |
+| 34–40 | 32（残留） | `注入失败 PointerFrame(MOVE, index=0, ids=32, ...)` |
+
+杀掉 shell 进程让编号归零后重跑，结果完全一致：**成功次数恒为 32，边界与进程年龄无关**。
+
+日志证据：`artifacts/device/live-095713.log`。
+
+第二条现象同时暴露了状态机泄漏：`PointerStream` 是「先改状态再注入」，DOWN 注入失败后触点仍留在
+`fingers` 里，App 端 `tap()` 又直接返回不补 `up`，于是后续每次 `down` 都命中同名触点退化成 `MOVE`，
+整条流再也收不到 `ACTION_UP`，`downTime` 永不归零 —— 通道就此永久失效，且原代码没有任何自愈路径。
 
 ## 六、性能与延迟
 

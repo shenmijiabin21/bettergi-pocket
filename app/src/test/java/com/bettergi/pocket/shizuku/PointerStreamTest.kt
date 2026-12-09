@@ -2,6 +2,7 @@ package com.bettergi.pocket.shizuku
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -138,5 +139,51 @@ class PointerStreamTest {
 
         assertTrue(stream.isEmpty)
         assertTrue(stream.releaseAll().isEmpty())
+    }
+
+    /**
+     * 真机实测：`injectInputEvent` 对指针编号 ≥ 32 的事件同步返回 false，
+     * 编号一旦自增越界，整条注入通道就此永久失效（自动对话约 7 秒后必现）。
+     */
+    @Test
+    fun `连续注入两百次指针编号始终小于 32`() {
+        val stream = PointerStream()
+        repeat(200) { i ->
+            val frame = stream.down("tap#$i", 10, 20)!!
+            assertTrue("第 $i 次注入的指针编号越界：${frame.pointerIds[0]}", frame.pointerIds[0] in 0..31)
+            stream.up("tap#$i")
+        }
+    }
+
+    @Test
+    fun `抬起后编号立即归还并复用`() {
+        val stream = PointerStream()
+        val first = stream.down("a", 1, 1)!!
+        stream.up("a")
+        val second = stream.down("b", 2, 2)!!
+
+        assertEquals(first.pointerIds[0], second.pointerIds[0])
+    }
+
+    @Test
+    fun `forget 归还编号`() {
+        val stream = PointerStream()
+        val a = stream.down("a", 1, 1)!!
+        stream.down("b", 2, 2)
+        assertTrue(stream.forget("a"))
+        val c = stream.down("c", 3, 3)!!
+
+        // 流里还留着 b，新触点排在 actionIndex 位置而不是 0。
+        assertEquals(1, c.actionIndex)
+        assertEquals(a.pointerIds[0], c.pointerIds[c.actionIndex])
+    }
+
+    @Test
+    fun `32 个编号占满后拒绝新增触点`() {
+        val stream = PointerStream()
+        repeat(PointerStream.MAX_POINTER_IDS) { i -> assertNotNull(stream.down("f$i", 1, 1)) }
+
+        assertNull(stream.down("overflow", 1, 1))
+        assertEquals(PointerStream.MAX_POINTER_IDS, stream.size())
     }
 }

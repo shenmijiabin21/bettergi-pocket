@@ -53,6 +53,11 @@ object ShizukuInputBackend {
     /** binder 存活与授权状态的缓存时长：界面刷新频繁，不该每次都跨进程。 */
     private const val FLAGS_TTL_MS = 500L
 
+    /** 断开后多久开始自动重绑，以及每次重绑之间的间隔。 */
+    private const val REBIND_DELAY_MS = 1500L
+    private const val REBIND_INTERVAL_MS = 6000L
+    private const val MAX_REBIND_ATTEMPTS = 5
+
     private val lock = Any()
     private val listeners = CopyOnWriteArraySet<(State) -> Unit>()
     private val refreshing = AtomicBoolean(false)
@@ -71,6 +76,37 @@ object ShizukuInputBackend {
                 notifyState()
             }
         }
+    }
+
+    /** shell 进程被回收（系统回收、看门狗误判）后自动重绑：没有它，自动点击会在一次回收后永久失效。 */
+    private var rebindAttempts = 0
+
+    /** 用户明确解绑（退出助手）后不再自动重绑。 */
+    @Volatile
+    private var userUnbound = false
+
+    private val rebindRunnable: Runnable = Runnable {
+        val ctx = appContext ?: return@Runnable
+        if (service != null || userUnbound) return@Runnable
+        if (!binderAlive() || !hasPermission()) {
+            // Shizuku 本身没起来：交给 binder received 事件，不在这里空转。
+            rebindAttempts = 0
+            return@Runnable
+        }
+        if (rebindAttempts >= MAX_REBIND_ATTEMPTS) {
+            Log.w(TAG, "自动重绑已失败 $rebindAttempts 次，停止重试，等待用户手动授权")
+            return@Runnable
+        }
+        rebindAttempts += 1
+        Log.i(TAG, "第 $rebindAttempts 次自动重绑 Shizuku 输入服务")
+        bind(ctx)
+        mainHandler.postDelayed(rebindRunnable, REBIND_INTERVAL_MS)
+    }
+
+    private fun scheduleRebind() {
+        if (userUnbound) return
+        mainHandler.removeCallbacks(rebindRunnable)
+        mainHandler.postDelayed(rebindRunnable, REBIND_DELAY_MS)
     }
 
     @Volatile
@@ -127,7 +163,10 @@ object ShizukuInputBackend {
             service = remote
             failed = false
             binding = false
+            rebindAttempts = 0
+            userUnbound = false
             mainHandler.removeCallbacks(bindWatchdog)
+            mainHandler.removeCallbacks(rebindRunnable)
             cachedDescription = runCatching { remote.describe() }.getOrNull()
             Log.i(TAG, "Shizuku 输入服务已连接：$cachedDescription")
             notifyState()
@@ -141,6 +180,8 @@ object ShizukuInputBackend {
             mainHandler.removeCallbacks(bindWatchdog)
             resetForegroundCache()
             notifyState()
+            // shell 进程被回收后必须自己接回去，否则自动点击与地图追踪就此永久停用。
+            scheduleRebind()
         }
     }
 
@@ -304,6 +345,7 @@ object ShizukuInputBackend {
             notifyState()
             return false
         }
+        userUnbound = false
         synchronized(lock) {
             if (service != null) return true
             // 上一次绑定没连上（进程被回收、Shizuku 重启）时允许重新绑定，否则会永远停在「正在连接」。
@@ -343,6 +385,8 @@ object ShizukuInputBackend {
 
     fun unbind() {
         mainHandler.removeCallbacks(bindWatchdog)
+        mainHandler.removeCallbacks(rebindRunnable)
+        userUnbound = true
         val args = boundArgs
         if (args != null) {
             runCatching { Shizuku.unbindUserService(args, connection, true) }
