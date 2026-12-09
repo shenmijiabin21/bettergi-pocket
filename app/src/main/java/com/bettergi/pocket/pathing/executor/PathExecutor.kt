@@ -1,6 +1,5 @@
 package com.bettergi.pocket.pathing.executor
 
-import android.os.SystemClock
 import com.bettergi.pocket.capture.CapturedBgrFrame
 import com.bettergi.pocket.pathing.GameButton
 import com.bettergi.pocket.pathing.common.Point2f
@@ -41,7 +40,8 @@ class PathExecutor(
     private val vision: PathingVision,
     private val teleport: PathingTeleport,
     private val log: (String) -> Unit,
-    private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
+    /** 排除暂停区间的有效时间：暂停多久，路径点超时、卡死回退时限、拾取/小道具间隔就都不会被吃掉。 */
+    private val nowMs: () -> Long = { runtime.effectiveNowMs() },
     private val party: PathingParty? = null,
     /** Debug 入口只请求一次实际脱离，正常路线默认关闭；仍在同一条路线线程内执行。 */
     private val requestRecovery: () -> Boolean = { false },

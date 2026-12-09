@@ -123,6 +123,11 @@ class PathingController(
                 log("只有执行路线时才能暂停")
                 return
             }
+            if (rt.cancelled) {
+                // 路线已停止但收尾还没跑完：此时暂停只会让界面短暂显示「已暂停」，等 finally 纠正。
+                log("路线已停止，无法暂停")
+                return
+            }
             rt
         }
         if (current.paused) {
@@ -243,6 +248,7 @@ class PathingController(
             frames,
             stopCheck = { routeStopReason() },
             onPause = { releaseForPause() },
+            pauseStopCheck = { routeChannelStopReason() },
         )
         this.runtime = runtime
         TaskGate.exclusiveRunning = true
@@ -362,10 +368,20 @@ class PathingController(
     }
 
     /** 设计第 6 节的停止来源：屏幕共享停止、Shizuku 断开、原神离开前台。 */
-    private fun routeStopReason(): String? = when {
+    private fun routeStopReason(): String? = routeChannelStopReason() ?: when {
+        genshinInForeground() == false -> LocationReadoutChecks.GENSHIN_BACKGROUND
+        else -> null
+    }
+
+    /**
+     * 暂停期间仍然要判定的通道级停止条件。
+     * 「原神离开前台」是有意留到恢复后再判的（暂停时切到别的应用不该被终止），
+     * 但屏幕共享停止和 Shizuku 断开与切应用无关：暂停时通道被关掉就必须立刻停，
+     * 否则路线线程一直挂着，实时任务被 `TaskGate` 永久饿死，界面也没有任何提示。
+     */
+    private fun routeChannelStopReason(): String? = when {
         !frames.isCapturing() -> "屏幕共享已停止"
         !inputReady() -> "Shizuku 已断开"
-        genshinInForeground() == false -> LocationReadoutChecks.GENSHIN_BACKGROUND
         else -> null
     }
 

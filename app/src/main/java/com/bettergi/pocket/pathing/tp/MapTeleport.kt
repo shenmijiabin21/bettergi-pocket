@@ -246,7 +246,16 @@ class MapTeleport(
             try {
                 runtime.delay(MapZoom.GRIP_MS)
                 if (!input.dragStep(slider.x, targetY, MapZoom.GESTURE_MS).succeeded) {
-                    throw HandledException("大地图缩放滑块拖动失败")
+                    // 暂停会释放全部触点，此时 dragStep 必然失败。重新按下再拖一次；
+                    // 滑块位置以本帧识别为准，仍按目标位置拖。
+                    input.dragEnd()
+                    if (!input.dragBegin(slider.x, slider.y).succeeded) {
+                        throw HandledException("大地图缩放滑块重新按下失败")
+                    }
+                    runtime.delay(MapZoom.GRIP_MS)
+                    if (!input.dragStep(slider.x, targetY, MapZoom.GESTURE_MS).succeeded) {
+                        throw HandledException("大地图缩放滑块拖动失败")
+                    }
                 }
                 runtime.delay(MapZoom.GESTURE_MS + 40L)
             } finally {
@@ -269,7 +278,7 @@ class MapTeleport(
 
     /**
      * 来源：BGI `MouseMoveMap`。[dx]/[dy] 是 1080p 像素，换到原生要乘 `k`。
-     * @return 实际发送的 1080p 像素，用于惯性预测
+     * @return 实际拖过的 1080p 像素，用于惯性预测
      */
     private fun dragBySteps(dx: Int, dy: Int): Pair<Int, Int> {
         val plan = MapDrag.planDrag(dx, dy, screenWidth.toDouble(), screenHeight.toDouble(), k, random)
@@ -278,27 +287,39 @@ class MapTeleport(
             runtime.delay(30)
             return 0 to 0
         }
+        if (!input.dragBegin(plan.startX.roundToInt(), plan.startY.roundToInt()).succeeded) {
+            // 没按下就什么都没拖。不能按计划位移返回，否则惯性预测会把地图位置算错。
+            runtime.delay(30)
+            return 0 to 0
+        }
         val length = sqrt((plan.sentX * plan.sentX + plan.sentY * plan.sentY).toDouble())
         val count = MapDrag.stepCount(length)
         val stepX = MapDrag.generateSteps(plan.sentX, count)
         val stepY = MapDrag.generateSteps(plan.sentY, count)
-        input.dragBegin(plan.startX.roundToInt(), plan.startY.roundToInt())
         var movedX = 0
         var movedY = 0
         for (index in stepX.indices) {
             runtime.delay(MapDrag.STEP_MS)
-            movedX += stepX[index]
-            movedY += stepY[index]
-            input.dragStep(
-                (plan.startX + movedX * k).roundToInt(),
-                (plan.startY + movedY * k).roundToInt(),
-                MapDrag.STEP_MS,
-            )
+            val nextX = movedX + stepX[index]
+            val nextY = movedY + stepY[index]
+            val targetX = (plan.startX + nextX * k).roundToInt()
+            val targetY = (plan.startY + nextY * k).roundToInt()
+            if (!input.dragStep(targetX, targetY, MapDrag.STEP_MS).succeeded) {
+                // 暂停会释放全部触点：在当前实际位置重新按下，再补这一步。
+                input.dragEnd()
+                val fromX = (plan.startX + movedX * k).roundToInt()
+                val fromY = (plan.startY + movedY * k).roundToInt()
+                if (!input.dragBegin(fromX, fromY).succeeded) break
+                if (!input.dragStep(targetX, targetY, MapDrag.STEP_MS).succeeded) break
+            }
+            // 只有这一步真的注入成功才计入位移。
+            movedX = nextX
+            movedY = nextY
         }
         runtime.delay(MapDrag.RELEASE_HOLD_MS)
         input.dragEnd()
         runtime.delay(30)
-        return plan.sentX to plan.sentY
+        return movedX to movedY
     }
 
     /** 大地图视野矩形，2048 级别图像坐标。点击位置按 BGI `ConvertToGameRegionPosition` 比例投影。 */

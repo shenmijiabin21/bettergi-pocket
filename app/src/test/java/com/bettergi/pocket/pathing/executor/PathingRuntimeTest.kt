@@ -140,6 +140,96 @@ class PathingRuntimeTest {
         assertEquals(2, runtime.pauseEpoch)
     }
 
+    /**
+     * 暂停发生在 delay 等待**中途**时，暂停流逝的时间不能算进等待时间。
+     * 旧实现用绝对截止时间，暂停 60 秒后 delay(1000) 实际只等 50ms 就返回，
+     * 长按战技、CD 等待、传送后的稳定等待都会因此提前结束。
+     */
+    @Test
+    fun `暂停期间流逝的时间不计入 delay`() {
+        var now = 0L
+        var pausedOnce = false
+        val slept = ArrayList<Long>()
+        var rt: PathingRuntime? = null
+        val runtime = PathingRuntime(
+            frames = idleFrames(),
+            sleep = { ms ->
+                slept += ms
+                now += ms * 1_000_000L
+                val current = rt!!
+                if (!pausedOnce) {
+                    pausedOnce = true
+                    current.pause()
+                    now += 60_000L * 1_000_000L // 暂停 60 秒
+                } else if (current.paused) {
+                    current.resume()
+                }
+            },
+            nanoTime = { now },
+        )
+        rt = runtime
+
+        runtime.delay(1000)
+
+        assertTrue("暂停时长不应计入 delay，实际只等了 ${slept.sum()}ms", slept.sum() >= 950L)
+    }
+
+    @Test
+    fun `有效时间在暂停期间不前进`() {
+        var now = 0L
+        val runtime = PathingRuntime(idleFrames(), sleep = {}, nanoTime = { now })
+
+        val before = runtime.effectiveNowMs()
+        now += 10_000L * 1_000_000L
+        assertEquals(before + 10_000L, runtime.effectiveNowMs())
+
+        runtime.pause()
+        now += 60_000L * 1_000_000L
+        assertEquals("暂停期间有效时间不应前进", before + 10_000L, runtime.effectiveNowMs())
+
+        runtime.resume()
+        now += 5_000L * 1_000_000L
+        assertEquals(before + 15_000L, runtime.effectiveNowMs())
+    }
+
+    @Test
+    fun `未暂停时 resume 不累计暂停时长`() {
+        var now = 0L
+        val runtime = PathingRuntime(idleFrames(), sleep = {}, nanoTime = { now })
+
+        val before = runtime.effectiveNowMs()
+        runtime.resume()
+        now += 1_000L * 1_000_000L
+
+        assertEquals(before + 1_000L, runtime.effectiveNowMs())
+    }
+
+    /**
+     * 暂停期间不判 `stopCheck`（切到别的应用不该被终止），但通道级条件必须照判：
+     * 否则暂停时屏幕共享或 Shizuku 被关掉，路线线程会一直挂着，实时任务被 TaskGate 永久饿死。
+     */
+    @Test
+    fun `暂停期间通道级条件仍然判定`() {
+        val checks = AtomicInteger(0)
+        val runtime = PathingRuntime(
+            frames = idleFrames(),
+            pauseStopCheck = {
+                checks.incrementAndGet()
+                "屏幕共享已停止"
+            },
+        )
+        runtime.pause()
+        val error = AtomicReference<Throwable?>(null)
+        val thread = Thread({ error.set(runCatching { runtime.delay(10) }.exceptionOrNull()) }, "pause-channel")
+        thread.start()
+        thread.join(2000)
+
+        assertTrue("暂停期间通道级条件应触发停止", error.get() is CancellationException)
+        assertTrue("应至少判定一次", checks.get() > 0)
+        assertEquals("屏幕共享已停止", runtime.stopReason)
+        assertTrue(runtime.cancelled)
+    }
+
     private fun idleFrames() = object : PathingFrameSource {
         override fun isCapturing() = false
         override fun acquireNewer(afterSequence: Long, timeoutMs: Long) = null

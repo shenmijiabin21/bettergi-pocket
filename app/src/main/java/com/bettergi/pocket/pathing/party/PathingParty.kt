@@ -1,6 +1,5 @@
 package com.bettergi.pocket.pathing.party
 
-import android.os.SystemClock
 import com.bettergi.pocket.pathing.GameButton
 import com.bettergi.pocket.pathing.executor.PathingRuntime
 import com.bettergi.pocket.pathing.input.GameInput
@@ -17,7 +16,8 @@ class PathingParty(
     private val settings: PathingSettings,
     private val vision: PathingVision,
     private val log: (String) -> Unit,
-    private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
+    /** 排除暂停区间的有效时间：暂停多久，技能 CD、切人冷却与续盾间隔就都不会被吃掉。 */
+    private val nowMs: () -> Long = { runtime.effectiveNowMs() },
 ) {
     private var team: List<PartyAvatar> = emptyList()
     private var lastSwitch: Long? = null

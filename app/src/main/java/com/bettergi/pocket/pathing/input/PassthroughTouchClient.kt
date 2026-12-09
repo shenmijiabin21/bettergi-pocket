@@ -185,10 +185,9 @@ class PassthroughTouchClient(
             clearArmedAsync()
             return delegate.releaseAllAndWait(timeoutMs)
         }
-        if (Looper.myLooper() == main.looper) {
-            releaseAll()
-            return false
-        }
+        // 在主线程上不能等路线线程的抬手确认，但释放本身是同步完成的，必须如实返回结果：
+        // 报 false 会让 GameInput 抛 TouchReleaseException，把一次正常释放当成故障。
+        if (Looper.myLooper() == main.looper) return releaseAll()
         var interrupted = Thread.interrupted()
         try {
             // 不占住应用主线程；实际抬手完成后再恢复悬浮窗的触摸拦截。
