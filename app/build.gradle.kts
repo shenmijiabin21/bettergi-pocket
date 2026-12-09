@@ -141,8 +141,71 @@ android {
     }
 }
 
+// 地图资源约 185 MiB，不进 git。没同步就打出来的包，地图追踪必然读取失败（路线索引、传送点、
+// 地图图层与 SIFT 全部缺失），而且要装到手机上才暴露。这里在 includePathing=true 时直接终止构建。
+// 只跑单测、明确不需要地图资源时，用 -PskipPathingAssetCheck=true 跳过。
+val skipPathingAssetCheck = providers.gradleProperty("skipPathingAssetCheck").orNull?.toBoolean() == true
+
+val verifyPathingAssets by tasks.registering {
+    group = "verification"
+    description = "includePathing=true 时确认地图追踪资源已同步，缺失或不完整则终止构建"
+    val assetsRoot = layout.projectDirectory.dir("src/main/assets/pathing").asFile
+    doLast {
+        if (skipPathingAssetCheck) {
+            logger.warn("[pathing] 已按 -PskipPathingAssetCheck=true 跳过地图资源检查；打出的包不能用于地图追踪。")
+            return@doLast
+        }
+        val problems = mutableListOf<String>()
+
+        // 顶层文件：layout.json 进 git，其余由同步脚本产出。
+        listOf("layout.json", "tp.json", "routes-index.txt").forEach { name ->
+            val file = assetsRoot.resolve(name)
+            when {
+                !file.isFile -> problems += "缺少文件 $name"
+                file.length() == 0L -> problems += "文件为空 $name"
+            }
+        }
+
+        // 地图图层：RouteCatalog 之外的地图匹配要读图层描述、SIFT 特征和灰度底图。
+        val teyvat = assetsRoot.resolve("Map/Teyvat")
+        if (!teyvat.isDirectory) {
+            problems += "缺少目录 Map/Teyvat"
+        } else {
+            val names = teyvat.list()?.toList().orEmpty()
+            if (names.none { it.endsWith(".json", ignoreCase = true) }) problems += "Map/Teyvat 下没有任何 .json 图层描述"
+            if (names.none { it.contains("SIFT") }) problems += "Map/Teyvat 下没有 SIFT 特征文件"
+            if (names.none { it.endsWith("_gray.webp", ignoreCase = true) }) problems += "Map/Teyvat 下没有 *_gray.webp 底图"
+        }
+
+        // 路线：PathingRouteStore.readRoutes() 直接 assets.open("pathing/routes-index.txt")，
+        // 索引和路线 JSON 缺一个都会让路线列表读取失败。
+        val routes = assetsRoot.resolve("routes")
+        if (!routes.isDirectory) {
+            problems += "缺少目录 routes"
+        } else if (routes.walkTopDown().none { it.isFile && it.name.endsWith(".json", ignoreCase = true) }) {
+            problems += "routes 下没有任何路线 JSON"
+        }
+
+        if (problems.isNotEmpty()) {
+            throw GradleException(
+                buildString {
+                    appendLine("地图追踪资源不完整，终止构建（目录：${assetsRoot.absolutePath}）：")
+                    problems.forEach { appendLine("  - $it") }
+                    appendLine()
+                    appendLine("资源约 185 MiB，不进 git，构建前必须先同步：")
+                    appendLine("  本地：powershell -ExecutionPolicy Bypass -File tools/sync-pathing-assets.ps1")
+                    appendLine("  离线/CI：powershell -ExecutionPolicy Bypass -File tools/prepare-ci-pathing-assets.ps1 -RouteDir <bettergi-scripts-list/repo/pathing>")
+                    appendLine("只跑单测且不需要地图资源时，加 -PskipPathingAssetCheck=true 跳过本检查。")
+                }
+            )
+        }
+        logger.lifecycle("[pathing] 地图资源检查通过：${assetsRoot.absolutePath}")
+    }
+}
+
 tasks.named("preBuild") {
     dependsOn(if (includePathing) generateRouteMetadata else prepareLiteAssets)
+    if (includePathing) dependsOn(verifyPathingAssets)
 }
 
 dependencies {
